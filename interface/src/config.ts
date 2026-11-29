@@ -577,7 +577,7 @@ export function normalizeBusURL(raw: string): string {
     url = new URL(withScheme);
   } catch {
     throw new CliError(
-      `invalid bus URL ${JSON.stringify(raw)} (expected http://host:port)`,
+      `invalid bus URL ${JSON.stringify(raw)} (expected http://host[:port][/path])`,
     );
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {

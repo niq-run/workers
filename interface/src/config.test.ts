@@ -139,6 +139,12 @@ describe("normalizeBusURL", () => {
   it("rejects non-http schemes", () => {
     expect(() => normalizeBusURL("ftp://example.com")).toThrow(/http\/https/);
   });
+
+  it("keeps a gateway path prefix and strips its trailing slash", () => {
+    expect(normalizeBusURL("http://gw.example/p/demo/bus/")).toBe(
+      "http://gw.example/p/demo/bus",
+    );
+  });
 });
 
 describe("config file", () => {
