@@ -227,7 +227,7 @@ describe("HelloWorker", () => {
     expect(typeof stats?.payload.uptime_ms).toBe("number");
   });
 
-  it("announces itself as type 'hello' with its contract, self excluded", async () => {
+  it("announces itself as type 'hello' as presence, self excluded", async () => {
     const { fetchImpl, publishes } = fakeBus();
 
     await run(makeWorker(fetchImpl));
@@ -239,25 +239,15 @@ describe("HelloWorker", () => {
 
     const payload = ready.payload as {
       type: string;
-      watch: {
-        event: string;
-        desc: string;
-        parameters?: { properties?: Record<string, unknown> };
-        response?: { type: string };
-      }[];
-      publishes: { type: string; description: string }[];
+      description?: string;
+      watch?: unknown;
+      publishes?: unknown;
     };
     expect(payload.type).toBe("hello");
-    expect(payload.publishes).toEqual([
-      { type: HELLO_GREETED, description: "A greeting was produced (broadcast, fire-and-forget)" },
-    ]);
-    const served = payload.watch.map((w) => w.event);
-    expect(served).toContain(HELLO_GREET);
-    expect(served).toContain(HELLO_STATS);
-    // The watch entry carries the declared schema, so peers see the contract.
-    const greet = payload.watch.find((w) => w.event === HELLO_GREET);
-    expect(greet?.parameters?.properties).toHaveProperty("name");
-    expect(greet?.response?.type).toBe("string");
+    expect(typeof payload.description).toBe("string");
+    // Presence only: the contract is a directed discover, not a ready snapshot.
+    expect(payload.watch).toBeUndefined();
+    expect(payload.publishes).toBeUndefined();
   });
 
   it("answers worker.readme with a live usage guide", async () => {
@@ -273,20 +263,49 @@ describe("HelloWorker", () => {
     expect(String(reply.payload.result)).toContain(HELLO_GREET);
   });
 
-  it("answers worker.help with the custom guide when its params match", async () => {
+  it("answers worker.discover with the index, detail and publishes", async () => {
+    const { fetchImpl, publishes } = fakeBus([
+      { type: "worker.discover", payload: {}, requestId: "req-index" },
+      { type: "worker.discover", payload: { detail: true }, requestId: "req-detail" },
+    ]);
+
+    await run(makeWorker(fetchImpl));
+
+    const replies = published(publishes, "send");
+    const index = replies[0].payload as any;
+    expect(replies[0].request_id).toBe("req-index");
+    expect(index.type).toBe("hello");
+    expect(index.detail).toBe(false);
+    expect(index.publishes).toEqual([
+      { type: HELLO_GREETED, description: "A greeting was produced (broadcast, fire-and-forget)" },
+    ]);
+    expect(index.responds_to.map((e: any) => e.event)).toContain(HELLO_GREET);
+    expect(index.responds_to[0].parameters).toBeUndefined();
+
+    const detail = replies[1].payload as any;
+    const greet = detail.responds_to.find((e: any) => e.event === HELLO_GREET);
+    expect(greet?.parameters?.properties).toHaveProperty("name");
+    expect(greet?.response?.type).toBe("string");
+  });
+
+  it("answers worker.discover cap with the custom note", async () => {
     const { fetchImpl, publishes } = fakeBus([
       {
-        type: "worker.help",
-        payload: { event_name: HELLO_GREET, params: { examples: true } },
-        requestId: "req-help",
+        type: "worker.discover",
+        payload: { cap: HELLO_GREET, params: { examples: true } },
+        requestId: "req-note",
       },
     ]);
 
     await run(makeWorker(fetchImpl));
 
     const reply = published(publishes, "send")[0];
-    expect(reply.request_id).toBe("req-help");
-    expect(String(reply.payload.result)).toContain("hello.greet examples");
+    expect(reply.request_id).toBe("req-note");
+    const contract = reply.payload as any;
+    expect(contract.cap).toBe(HELLO_GREET);
+    const entry = contract.responds_to[0];
+    expect(entry.event).toBe(HELLO_GREET);
+    expect(String(entry.notes)).toContain("hello.greet examples");
   });
 
   it("does not let a failed broadcast fail the caller's request", async () => {

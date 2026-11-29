@@ -5,7 +5,7 @@
 It is a complete, small worker — not a toy stub: it holds state **and persists it
 when a directory is offered**, serves three capabilities (text reply, object
 reply, and a config edit), declares a broadcast it emits, answers `worker.readme`
-/ `worker.help`, layers flags over env with defaults, asks its composing layer to
+/ `worker.discover`, layers flags over env with defaults, asks its composing layer to
 save config changes (`patchConfig`) and degrades honestly when there is none,
 drains in-flight work on shutdown, and is tested against a fake bus. Every
 pattern you need for a real worker appears here once, in the order you will need
@@ -33,7 +33,7 @@ The bus gives you three things, and everything else is yours:
 |---|---|
 | routes events by type (`send` to ids, `broadcast` to subscribers) | decide which event types you serve and declare their schemas |
 | correlates a request with its reply (`request_id`) | answer with `request.completed` / `request.failed` |
-| delivers presence (`worker.ready`) and discovery (`worker.readme` / `worker.help`) | announce a type and publish the contract |
+| delivers presence (`worker.ready`) and discovery (`worker.readme` / `worker.discover`) | announce a type and publish the contract |
 
 There is no shared memory, no RPC stub, no framework. A worker is a class with a
 loop.
@@ -69,7 +69,7 @@ Why three source files:
 async run(): Promise<void> {
   await this.restoreState();                  // 0. load what survived restarts
   await this.base.channel.connect();          // 1. open the stream first
-  await this.base.announceReady("hello", HELLO_PUBLISHES); // 2. presence
+  await this.base.announceReady();             // 2. presence (set in the constructor)
   for await (const evt of this.base.channel.events()) {    // 3. serve
     this.base.dispatchExtension(evt);
   }
@@ -90,11 +90,11 @@ The order is not cosmetic:
 1. **Connect before announcing.** The bus only accepts publishes from an open
    session; a `worker.ready` sent too early is dropped.
 2. **Announce presence once.** `worker.ready` is how peers and the WebUI learn
-   you exist, what type you are, what you serve, and (via `publishes`) what you
-   emit. It is transient — live only, never in the event log.
+   you exist, what type you are, and (via `publishes`) what you emit. The
+   capability contract is not in ready; it is a directed `worker.discover`.
 3. **Dispatch everything.** `dispatchExtension` routes an event to the
    extension registered for its type, and answers `worker.discover` from the
-   remembered contract.
+   live registry (index / detail / cap).
 4. **Drain on shutdown.** The dispatch loop does not await handlers (one slow
    handler must not stall the loop), so the worker tracks its handler promises
    and awaits them in `close()`. Drain until the set is empty, not once: a
@@ -163,15 +163,16 @@ await this.base.replyString(call.callerID, call.callID, "hello!", call.traceID);
 
 | Event | Effect |
 |---|---|
-| `worker.ready` (broadcast, transient) | `{ type, watch: [...schemas], publishes: [...] }`, self-excluded |
-| `worker.discover` → directed `worker.ready` | a peer that started later asks for your contract |
+| `worker.ready` (broadcast, transient) | `{ type, description }`, self-excluded; presence only |
+| `worker.discover {}` → `request.completed` | the capability index: `{event, desc}` per capability |
+| `worker.discover {detail:true}` → `request.completed` | the index plus every `parameters` / `response` |
+| `worker.discover {cap, params?}` → `request.completed` | one capability's schema plus its notes |
 | `worker.readme` → text | your usage guide (`registerReadme`) |
-| `worker.help { event_name, params? }` → text | the guide for one event (`registerHelp`) |
 
-Register the last two in **every** worker you write. They cost ten lines and
-they are how an agent — or a human with the CLI — finds out how to use you
-without reading your source. A custom `HelpFunc` may return `null` to fall back
-to the generic guide generated from the declared schema.
+Register `worker.readme` in **every** worker you write; `worker.discover` is
+protocol and needs no registration. `registerCapabilityNotes` attaches optional
+prose to one capability — it is returned only by discover's cap mode, so the
+default index stays small.
 
 Declare `publishes` only for your **own** domain events (`hello.greeted`).
 Universal protocol replies are implied.
@@ -267,9 +268,9 @@ What to assert in a new worker:
 
 - the reply's `type`, `request_id` and `payload` (text vs object shape);
 - that a notification (no `request_id`) produces **no** reply;
-- the `worker.ready` payload: `type`, `watch` events and schemas, `publishes`,
-  `exclude_worker_id`;
-- the `worker.readme` / `worker.help` answers;
+- the `worker.ready` payload: `type`, `description`, `publishes`,
+  `exclude_worker_id`; there is no `watch` — the contract is discover;
+- the `worker.readme` / `worker.discover` answers (index, detail, cap);
 - **state across runs**: point two workers at one `stateDir` and assert the
   second sees the first's counters — and that with no directory the reply says
   `state_mode: "memory"`;
@@ -313,7 +314,7 @@ What to assert in a new worker:
    class + exported constants. Pick a **worker type** (announced in
    `worker.ready`) and a **namespace** for your event types (`my-worker.*`).
 3. Replace the capabilities in `src/worker.ts`: keep the shape, change the
-   events, schemas and handlers. Keep `registerReadme` / `registerHelp`.
+   events, schemas and handlers. Keep `registerReadme` / `registerCapabilityNotes`.
 4. Rewrite `src/worker.test.ts` for your events — keep the fake-bus helper.
 5. Update `src/start.ts` flags and this README's tables.
 6. Add the directory to the root `workspaces` array in `package.json`.
@@ -362,7 +363,7 @@ today). Start from `hello` for a domain worker; start from `lark` for a bridge.
 | `hello.stats` | `{}` | `{ greeted, names, uptime_ms, default_name, state_mode, state_dir }` |
 | `hello.set-default-name` | `{ name: string }` | `{ default_name, persisted, note }` |
 | `worker.readme` | `{}` | text: live usage guide |
-| `worker.help` | `{ event_name, params? }` | text: per-event guide |
+| `worker.discover` | `{}` / `{detail:true}` / `{cap, params?}` | `request.completed` → index / schemas / one capability + notes |
 
 ### Publishes
 

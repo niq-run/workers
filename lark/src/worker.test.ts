@@ -266,7 +266,7 @@ describe("LarkWorker", () => {
     expect((evt.payload.text as string).includes("Sender open_id: ou_1")).toBe(true);
   });
 
-  it("announces worker.ready with its own id excluded", async () => {
+  it("announces worker.ready as presence, excluding itself", async () => {
     const { bus, broadcasts } = fakeBus();
     const { worker } = makeWorker({ bus });
     await worker.connect();
@@ -276,33 +276,11 @@ describe("LarkWorker", () => {
     expect(ready.type).toBe("worker.ready");
     expect(ready.payload).toMatchObject({
       type: "lark",
+      description: expect.any(String),
     });
+    // Presence only: the contract is a directed discover, not a ready snapshot.
+    expect(ready.payload.watch).toBeUndefined();
     expect(ready.exclude_worker_id).toBe("lark@me");
-
-    // The announced contract: every tool with its argument schema, and the
-    // reply shape (reason.get's is a structured object, not a JSON string).
-    const watch = ready.payload.watch as Array<Record<string, any>>;
-    expect(watch.map((w) => w.event)).toEqual([
-      "worker.readme",
-      "worker.help",
-      "lark.send",
-      "lark.reason.set",
-      "lark.reason.get",
-      "lark.dirs.add",
-      "lark.dirs.get",
-    ]);
-    for (const entry of watch) {
-      expect(entry.parameters).toMatchObject({ type: "object" });
-      expect(entry.response).toBeDefined();
-    }
-    const reasonGet = watch.find((w) => w.event === "lark.reason.get")!;
-    expect(reasonGet.response).toMatchObject({
-      type: "object",
-      properties: {
-        default_reason_worker: { type: "string" },
-        per_chat: { type: "object" },
-      },
-    });
   });
 
   it("answers worker.readme with the guide and live state", async () => {
@@ -343,101 +321,8 @@ describe("LarkWorker", () => {
     await running;
   });
 
-  it("answers worker.help with the event index when event_name is omitted", async () => {
+  it("answers worker.discover with the capability index", async () => {
     const { bus, sink, sent } = fakeBus();
-    const { worker } = makeWorker({ bus });
-
-    const running = worker.run();
-    await flush();
-    sink.push({
-      id: "h1",
-      type: "worker.help",
-      status: "created",
-      payload: {},
-      worker_id: "reason.0",
-      request_id: "call-help",
-      timestamp: Date.now(),
-    });
-    await flush();
-
-    const reply = sent.at(-1)!;
-    expect(reply.evt.type).toBe("request.completed");
-    expect(reply.evt.request_id).toBe("call-help");
-    const text = (reply.evt.payload as any).result as string;
-    expect(text).toContain("# lark@me — help");
-    for (const name of [
-      "worker.readme",
-      "worker.help",
-      "lark.send",
-      "lark.reason.set",
-      "lark.reason.get",
-      "lark.dirs.add",
-      "lark.dirs.get",
-    ]) {
-      expect(text).toContain(`\`${name}\``);
-    }
-
-    sink.end();
-    await running;
-  });
-
-  it("answers worker.help for one event from its declared contract", async () => {
-    const { bus, sink, sent } = fakeBus();
-    const { worker } = makeWorker({ bus });
-
-    const running = worker.run();
-    await flush();
-    sink.push({
-      id: "h2",
-      type: "worker.help",
-      status: "created",
-      payload: { event_name: "lark.send" },
-      worker_id: "reason.0",
-      request_id: "call-help-send",
-      timestamp: Date.now(),
-    });
-    await flush();
-
-    const reply = sent.at(-1)!;
-    expect(reply.evt.type).toBe("request.completed");
-    const text = (reply.evt.payload as any).result as string;
-    expect(text).toContain("# lark.send");
-    expect(text).toContain("## Arguments");
-    expect(text).toContain("## Reply");
-    expect(text).toContain("target");
-    expect(text).toContain("file_name");
-
-    sink.end();
-    await running;
-  });
-
-  it("fails worker.help for an event this worker does not serve", async () => {
-    const { bus, sink, sent } = fakeBus();
-    const { worker } = makeWorker({ bus });
-
-    const running = worker.run();
-    await flush();
-    sink.push({
-      id: "h3",
-      type: "worker.help",
-      status: "created",
-      payload: { event_name: "nope" },
-      worker_id: "reason.0",
-      request_id: "call-help-nope",
-      timestamp: Date.now(),
-    });
-    await flush();
-
-    const reply = sent.at(-1)!;
-    expect(reply.evt.type).toBe("request.failed");
-    expect(JSON.stringify(reply.evt.payload)).toContain("does not serve event");
-
-    sink.end();
-    await running;
-  });
-
-  it("answers worker.discover with a directed worker.ready to the asker", async () => {
-    const { bus, sink, sent, broadcasts } = fakeBus();
     const { worker } = makeWorker({ bus });
 
     const running = worker.run();
@@ -447,25 +332,39 @@ describe("LarkWorker", () => {
       type: "worker.discover",
       status: "created",
       payload: {},
-      worker_id: DEFAULT_APPROVER,
+      worker_id: "reason.0",
+      request_id: "call-discover",
       timestamp: Date.now(),
     });
     await flush();
 
-    const reply = sent.find((s) => s.evt.type === "worker.ready");
-    expect(reply).toBeDefined();
-    expect(reply!.targets).toEqual([DEFAULT_APPROVER]);
-    expect(reply!.evt.transient).toBe(true);
-    const watch = reply!.evt.payload.watch as Array<Record<string, any>>;
-    expect(watch.map((w) => w.event)).toContain("lark.send");
-    // Discovery is answered directly; it is not re-broadcast.
-    expect(broadcasts.filter((b) => b.type === "worker.ready")).toHaveLength(1);
+    const reply = sent.at(-1)!;
+    expect(reply.evt.type).toBe("request.completed");
+    expect(reply.evt.request_id).toBe("call-discover");
+    const contract = reply.evt.payload as any;
+    expect(contract.worker_id).toBe("lark@me");
+    expect(contract.type).toBe("lark");
+    expect(contract.detail).toBe(false);
+    const events = contract.responds_to as Array<Record<string, any>>;
+    // The index is sorted by event type for a stable reply.
+    expect(events.map((e) => e.event)).toEqual([
+      "lark.dirs.add",
+      "lark.dirs.get",
+      "lark.reason.get",
+      "lark.reason.set",
+      "lark.send",
+      "worker.readme",
+    ]);
+    for (const entry of events) {
+      expect(entry.parameters).toBeUndefined();
+      expect(entry.response).toBeUndefined();
+    }
 
     sink.end();
     await running;
   });
 
-  it("does not answer its own worker.discover", async () => {
+  it("answers worker.discover detail with every schema", async () => {
     const { bus, sink, sent } = fakeBus();
     const { worker } = makeWorker({ bus });
 
@@ -475,13 +374,110 @@ describe("LarkWorker", () => {
       id: "d2",
       type: "worker.discover",
       status: "created",
-      payload: {},
-      worker_id: "lark@me",
+      payload: { detail: true },
+      worker_id: "reason.0",
+      request_id: "call-detail",
       timestamp: Date.now(),
     });
     await flush();
 
-    expect(sent.filter((s) => s.evt.type === "worker.ready")).toHaveLength(0);
+    const reply = sent.at(-1)!;
+    expect(reply.evt.type).toBe("request.completed");
+    const events = (reply.evt.payload as any).responds_to as Array<Record<string, any>>;
+    for (const entry of events) {
+      expect(entry.parameters).toMatchObject({ type: "object" });
+      expect(entry.response).toBeDefined();
+    }
+    const reasonGet = events.find((e) => e.event === "lark.reason.get")!;
+    expect(reasonGet.response).toMatchObject({
+      type: "object",
+      properties: {
+        default_reason_worker: { type: "string" },
+        per_chat: { type: "object" },
+      },
+    });
+
+    sink.end();
+    await running;
+  });
+
+  it("answers worker.discover cap with one capability", async () => {
+    const { bus, sink, sent } = fakeBus();
+    const { worker } = makeWorker({ bus });
+
+    const running = worker.run();
+    await flush();
+    sink.push({
+      id: "d3",
+      type: "worker.discover",
+      status: "created",
+      payload: { cap: "lark.send" },
+      worker_id: "reason.0",
+      request_id: "call-cap",
+      timestamp: Date.now(),
+    });
+    await flush();
+
+    const reply = sent.at(-1)!;
+    expect(reply.evt.type).toBe("request.completed");
+    const contract = reply.evt.payload as any;
+    expect(contract.cap).toBe("lark.send");
+    const events = contract.responds_to as Array<Record<string, any>>;
+    expect(events).toHaveLength(1);
+    expect(events[0].event).toBe("lark.send");
+    expect(events[0].parameters).toMatchObject({ type: "object" });
+    expect((events[0].parameters as any).properties.target).toBeDefined();
+    expect((events[0].parameters as any).properties.file_name).toBeDefined();
+
+    sink.end();
+    await running;
+  });
+
+  it("fails worker.discover for an unknown capability", async () => {
+    const { bus, sink, sent } = fakeBus();
+    const { worker } = makeWorker({ bus });
+
+    const running = worker.run();
+    await flush();
+    sink.push({
+      id: "d4",
+      type: "worker.discover",
+      status: "created",
+      payload: { cap: "nope" },
+      worker_id: "reason.0",
+      request_id: "call-nope",
+      timestamp: Date.now(),
+    });
+    await flush();
+
+    const reply = sent.at(-1)!;
+    expect(reply.evt.type).toBe("request.failed");
+    expect(String((reply.evt.payload as any).error)).toContain(
+      'does not serve capability "nope"',
+    );
+
+    sink.end();
+    await running;
+  });
+
+  it("ignores a worker.discover without a request id", async () => {
+    const { bus, sink, sent } = fakeBus();
+    const { worker } = makeWorker({ bus });
+
+    const running = worker.run();
+    await flush();
+    const before = sent.length;
+    sink.push({
+      id: "d5",
+      type: "worker.discover",
+      status: "created",
+      payload: {},
+      worker_id: "reason.0",
+      timestamp: Date.now(),
+    });
+    await flush();
+
+    expect(sent).toHaveLength(before);
 
     sink.end();
     await running;

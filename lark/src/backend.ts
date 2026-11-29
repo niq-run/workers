@@ -254,13 +254,12 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
    */
   registerTools(host: IfaceToolHost): void {
     this.host = host;
-    // Guide and per-event help first, so the announced contract reads
-    // readme, help, then the capabilities (matching every other niq worker).
+    // The narrative first, then the capabilities. Per-capability prose is
+    // discover's cap mode now; the generic help capability was removed.
     host.registerReadme(
       "Read this worker's usage guide: the Feishu bridge, its events, local-file sending and approval gating.",
       () => this.renderReadme(),
     );
-    host.registerHelp();
 
     // A peer-callable extension so reason can send Feishu messages with an
     // explicit target (chat_id / open_id / user_id).

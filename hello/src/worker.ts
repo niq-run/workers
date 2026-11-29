@@ -8,8 +8,8 @@
  *   - state that lives in the worker (not in the bus), persisted when — and only
  *     when — the caller offers a state directory;
  *   - three served events: text reply, object reply, and a config edit;
- *   - an event it *publishes* (broadcast) and declares in `worker.ready`;
- *   - the generic `worker.readme` / `worker.help` capabilities peers can ask for;
+ *   - an event it *publishes* (broadcast), declared in its discover contract;
+ *   - the generic `worker.readme` capability, plus `worker.discover` for the contract;
  *   - config layered flags > env > default, plus a runtime config edit that asks
  *     the composing layer to persist it (`patchConfig`) and degrades to
  *     process-only when nothing is injected;
@@ -182,8 +182,8 @@ export class HelloWorker {
    * Declare what this worker serves.
    *
    * `register` is both documentation and dispatch: `parameters` / `response`
-   * ride `worker.ready` (so peers and the WebUI can see the contract), and the
-   * handler is what runs when the event arrives. Schemas are plain JSON Schema;
+   * are rendered by `worker.discover` (so peers and the WebUI can see the
+   * contract), and the handler is what runs when the event arrives. Schemas are plain JSON Schema;
    * `s.*` is the SDK's small builder, so no extra dependency is needed.
    */
   private registerCapabilities(): void {
@@ -248,19 +248,22 @@ export class HelloWorker {
       (evt) => this.track(this.handleSetDefaultName(evt)),
     );
 
-    // Every well-behaved worker can say what it is and how to use it. Both are
-    // generic protocol events, so no custom event names are involved:
+    this.base.setPresence({ type: HELLO_WORKER_TYPE, publishes: HELLO_PUBLISHES });
+
+    // Every well-behaved worker can say what it is and how to use it:
     //   worker.readme -> this guide
-    //   worker.help { event_name } -> the guide for one served event
+    //   worker.discover -> the capability contract (index / detail / cap)
     this.base.registerReadme(
       "Read this worker's usage guide: the events it serves, its config and its state.",
       () => this.renderReadme(),
     );
-    this.base.registerHelp({
-      // A custom guide may return null to fall back to the generic one rendered
-      // from the declared schema — that is why `params` is always an object.
+    // Optional prose, rendered only by discover's cap mode:
+    //   discover({ cap: "hello.greet", params: { examples: true } })
+    // The generic schema comes from the extension itself; this is the extra
+    // explanation a caller may ask for.
+    this.base.registerCapabilityNotes({
       [HELLO_GREET]: (params) => {
-        if (params["examples"] === undefined) return null;
+        if (params["examples"] === undefined) return "";
         return (
           `hello.greet examples:\n` +
           `  {}                      -> "hello, ${this.defaultName}!"\n` +
@@ -394,7 +397,7 @@ export class HelloWorker {
     // counters that survived the last run.
     await this.restoreState();
     await this.base.channel.connect();
-    await this.base.announceReady(HELLO_WORKER_TYPE, HELLO_PUBLISHES);
+    await this.base.announceReady();
 
     for await (const evt of this.base.channel.events()) {
       this.base.dispatchExtension(evt);

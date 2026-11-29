@@ -130,21 +130,22 @@ lark.dirs.add { path: "/var/niq/outbox2" }
 | Event | Payload | Reply |
 |---|---|---|
 | `worker.readme` | `{}` | `request.completed` → the usage guide (including live routing/allowlist state) |
-| `worker.help` | `{ event_name?: string, params?: object }` | `request.completed` → the event index (no `event_name`) or that event's help (declared contract, like a CLI's `-h`); `request.failed` for an event lark does not serve |
+| `worker.discover` | `{}` / `{detail: true}` / `{cap: "lark.send", params?: object}` | `request.completed` → capability index / every schema / one capability + notes; `request.failed` for an unknown capability |
 | `lark.send` | `{ target?, text? }` — or one of `image` / `file` / `video` / `audio` (http(s) URL or local path; `file` takes `file_name`) to send media | `request.completed` → `"sent"`; `request.failed` if no target / no text or media / send error |
 | `lark.reason.set` | `{ worker_id: string, chat_id?: string }` | `request.completed` → `"ok"`; `request.failed` on error |
 | `lark.reason.get` | `{}` | `request.completed` → `{ default_reason_worker, per_chat }` (a structured object, not a JSON string) |
 | `lark.dirs.add` | `{ path: string }` (absolute or `~/`; missing dirs are allowed) | `request.completed` → `{ dirs, added }`; `request.failed` if `path` is missing, the approval is denied, or the approval request could not be delivered |
 | `lark.dirs.get` | `{}` | `request.completed` → `{ dirs, approver }` |
 
-Schemas are TypeBox (`@sinclair/typebox`) and are announced in `worker.ready`, so
-`parameters` and `response` are visible to peers — `directory.get_worker_info`
-shows both, and a PTC script can plan its parse from `response`.
+Schemas are TypeBox (`@sinclair/typebox`) and are rendered by `worker.discover`:
+`{}` gives the index, `{detail: true}` adds every `parameters` / `response`, and
+`{cap: "lark.send"}` returns one capability. A peer can plan its parse from
+`response` without asking for the whole contract.
 
-`worker.discover` is protocol traffic rather than a tool: lark answers it with a
-directed, transient `worker.ready` carrying this contract. Presence is not
-persisted, so a peer that starts later (or the WebUI, which asks on demand) still
-learns lark's tools.
+`worker.discover` is protocol traffic rather than a tool: lark answers it with
+`request.completed` + `{worker_id, type, responds_to, publishes}`. It is not a
+ready broadcast; presence is live-only, so a peer that starts later asks on
+demand.
 
 ### Publishes
 
