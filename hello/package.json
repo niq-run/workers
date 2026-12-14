@@ -1,6 +1,6 @@
 {
   "name": "@niq.run/hello-worker",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Reference niq worker — a complete, small example of the worker contract: durable state, text and object replies, a declared broadcast, worker.readme/worker.help, config layering plus a runtime config patch, graceful shutdown and fake-bus tests. Built on @niq.run/worker-sdk.",
   "type": "module",
   "main": "./dist/worker.js",
