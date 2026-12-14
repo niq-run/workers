@@ -3,8 +3,8 @@
  *
  * Two halves, deliberately different owners:
  *
- *   `InterfaceWorker` (from @niq.run/worker-sdk) — the niq side: identity, ACL,
- *   presence, discover, tool dispatch, replies, request correlation.
+ *   `BaseWorker` (from @niq.run/worker-sdk) — the niq side: identity, ACL,
+ *   presence, discover, tool dispatch, replies, request correlation, the loop.
  *
  *   `MspBackend` (./backend.js) — the MSP side: the node, the TCP endpoint, the
  *   discovery directory, and the tool/signal bridge in both directions.
@@ -19,8 +19,8 @@
  *   MSP signal ──▶ this worker ──▶ niq event (broadcast or directed)
  */
 import {
+  BaseWorker,
   HTTPWorkerClient,
-  InterfaceWorker,
   type WorkerSideChannel,
 } from "@niq.run/worker-sdk";
 import { MspBackend, type MspBackendOptions } from "./backend.js";
@@ -59,10 +59,10 @@ export interface MspWorkerOptions extends MspBackendOptions {
   fetchImpl?: typeof fetch;
 }
 
-/** The assembled msp worker: an interface worker over an MSP backend. */
+/** The assembled msp worker: a BaseWorker over an MSP backend. */
 export class MspWorker {
   readonly backend: MspBackend;
-  readonly worker: InterfaceWorker;
+  readonly worker: BaseWorker;
 
   constructor(opts: MspWorkerOptions) {
     const { baseURL, workerID, credential, fetchImpl, ...backendOpts } = opts;
@@ -72,21 +72,21 @@ export class MspWorker {
       credential,
       ...(fetchImpl ? { fetchImpl } : {}),
     });
-    this.backend = new MspBackend(backendOpts);
-    this.worker = new InterfaceWorker({
-      id: workerID,
-      channel,
+    this.worker = new BaseWorker({ id: workerID, channel });
+    this.worker.setPresence({
       type: MSP_WORKER_TYPE,
+      description: "MSP world bridge: exposes MSP tools and signals to niq and niq calls to MSP peers.",
       publishes: [
         {
           type: backendOpts.signalEventType,
           description: "MSP signals forwarded from the connected MSP world",
         },
       ],
-      backends: [this.backend],
     });
-    // The assembly is the one place that knows both halves, so it is where a
-    // backend's tools get attached to the worker that serves them.
+    this.backend = new MspBackend(backendOpts);
+    // The worker IS the bus handle: the backend sends, requests and listens
+    // through it, and serves its tools on it directly.
+    this.backend.setHandler(this.worker);
     this.backend.registerTools(this.worker);
   }
 
@@ -96,11 +96,13 @@ export class MspWorker {
   }
 
   /**
-   * Join both worlds: connect the bus, inject the handler into the backend,
-   * create the MSP node, announce presence, then serve.
+   * Join both worlds: connect the bus, create the MSP node, announce presence,
+   * then serve.
    */
   async connect(): Promise<void> {
-    await this.worker.start();
+    await this.worker.connectBus();
+    await this.backend.start();
+    await this.worker.startServing();
   }
 
   /** Connect, then serve until the bus stream ends or {@link close}. */
@@ -111,6 +113,10 @@ export class MspWorker {
 
   /** Leave both worlds. */
   async close(): Promise<void> {
-    await this.worker.stop();
+    try {
+      await this.backend.stop();
+    } finally {
+      await this.worker.stop();
+    }
   }
 }

@@ -1,11 +1,10 @@
 /**
  * The Codex backend — the capability half of the codex worker.
  *
- * An *interface worker* (`InterfaceWorker` from `@niq.run/worker-sdk`) faces the
- * bus; a *backend* implements its capability. Here the capability is "drive a
- * local Codex coding agent", so this file holds everything about Codex and
- * nothing about niq: the thread, the turn queue, the abort controller, and the
- * event fan-out.
+ * A `BaseWorker` (`@niq.run/worker-sdk`) faces the bus; this backend is the
+ * Codex side it holds. Here the capability is "drive a local Codex coding
+ * agent", so this file holds everything about Codex and nothing about niq: the
+ * thread, the turn queue, the abort controller, and the event fan-out.
  *
  * It is built on `@openai/codex-sdk` (the TypeScript SDK that wraps the Codex
  * CLI). The SDK's model is small:
@@ -26,12 +25,10 @@ import {
   createEvent,
   parseToolCall,
   s,
+  type BusHandle,
   type Event,
-  type IfaceBackend,
-  type IfaceHandler,
-  type IfaceRunnable,
-  type IfaceToolHost,
   type ToolCall,
+  type ToolHost,
 } from "@niq.run/worker-sdk";
 
 /** Namespace for this worker's event types. */
@@ -169,7 +166,7 @@ interface Session {
  *
  * Publishes `codex.event` for every summarized turn event.
  */
-export class CodexBackend implements IfaceBackend, IfaceRunnable {
+export class CodexBackend {
   private readonly options: CodexBackendOptions;
   private readonly logger: CodexLogger;
   private readonly threadOptions: CodexThreadOptionsLike;
@@ -190,7 +187,7 @@ export class CodexBackend implements IfaceBackend, IfaceRunnable {
    */
   private readonly turnControllers: AbortController[] = [];
 
-  private h?: IfaceHandler;
+  private h?: BusHandle;
   private readonly work = new Set<Promise<void>>();
 
   constructor(opts: CodexBackendOptions = {}) {
@@ -217,7 +214,7 @@ export class CodexBackend implements IfaceBackend, IfaceRunnable {
 
   // ── Backend: injection ──
 
-  setHandler(h: IfaceHandler): void {
+  setHandler(h: BusHandle): void {
     this.h = h;
   }
 
@@ -243,7 +240,7 @@ export class CodexBackend implements IfaceBackend, IfaceRunnable {
   // ── Tools ──
 
   /** Attach this backend's capabilities to the worker that serves them. */
-  registerTools(host: IfaceToolHost): void {
+  registerTools(host: ToolHost): void {
     host.registerReadme(
       "Read this worker's usage guide: the Codex coding-agent bridge, its session tools and its event stream.",
       () => this.renderReadme(),
@@ -391,7 +388,7 @@ export class CodexBackend implements IfaceBackend, IfaceRunnable {
 
   private async handleNewSession(
     call: ToolCall,
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
   ): Promise<void> {
     if (this.active || this.queued > 0) {
@@ -412,7 +409,7 @@ export class CodexBackend implements IfaceBackend, IfaceRunnable {
 
   private async handleResume(
     call: ToolCall,
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
   ): Promise<void> {
     const threadId = argStr(evt.payload, "thread_id");
@@ -435,7 +432,7 @@ export class CodexBackend implements IfaceBackend, IfaceRunnable {
 
   private async handlePrompt(
     call: ToolCall,
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
   ): Promise<void> {
     const text = argStr(evt.payload, "text").trim();
@@ -501,7 +498,7 @@ export class CodexBackend implements IfaceBackend, IfaceRunnable {
     }
   }
 
-  private async handleStatus(call: ToolCall, host: IfaceToolHost): Promise<void> {
+  private async handleStatus(call: ToolCall, host: ToolHost): Promise<void> {
     if (!call.callID) return;
     const options = this.session?.options ?? this.threadOptions;
     await host.replyCompleted(call.callerID, call.callID, {
@@ -516,7 +513,7 @@ export class CodexBackend implements IfaceBackend, IfaceRunnable {
     }, call.traceID);
   }
 
-  private async handleAbort(call: ToolCall, host: IfaceToolHost): Promise<void> {
+  private async handleAbort(call: ToolCall, host: ToolHost): Promise<void> {
     // Oldest first: that is the running turn, or the next one to run if this
     // arrived while it was still queued.
     const controller = this.turnControllers[0];
@@ -683,7 +680,7 @@ export class CodexBackend implements IfaceBackend, IfaceRunnable {
    * request (a throwing handler would leave the caller waiting forever).
    */
   private serve(
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
     fn: (call: ToolCall) => Promise<void>,
   ): void {

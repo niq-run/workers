@@ -29,9 +29,9 @@ An **interface worker** is a worker whose job is not a domain of its own but a
   publish │  │ events
           │  ▼
    ┌──────────────────────────────────────────────┐
-   │ interface seam (SDK)                         │
-   │ identity · subscribe · dispatch · reply      │
-   │ request/reply correlation · timeouts         │
+   │ bus seam (SDK)                               │
+   │ identity · subscribe · dispatch · reply       │
+   │ request/reply correlation · timeouts          │
    └──────────────────────────────────────────────┘
           ▲  │
           │  ▼
@@ -53,29 +53,29 @@ driven from a shell or from an MCP client.
 
 | Worker | Faces | Built on |
 |---|---|---|
-| built-in interface worker (WebUI) | a human in a browser | Go `core/impl/iface` |
-| [`lark`](../lark) | Feishu | `InterfaceWorker` + a Feishu backend |
-| [`msp`](../msp) | an MSP world | `InterfaceWorker` + an MSP backend |
+| WebUI | a human in a browser | Go `core/workers/webui` (a `BaseWorker`) |
+| [`lark`](../lark) | Feishu | `BaseWorker` + a Feishu backend |
+| [`msp`](../msp) | an MSP world | `BaseWorker` + an MSP backend |
 | **this package** | **whatever process drives it** | **`InterfaceSession`** |
 | [`hello`](../hello) | nothing (it is a domain) | `BaseWorker` |
 
-`lark` and `msp` are interface workers with a *fixed* external product, so they
-implement a backend for it. This package has no product behind it — the outside
-world is the process invoking it — which is why it can carry several forms.
+`lark` and `msp` bridge a *fixed* external product, so they keep that product in
+a backend class. This package has no product behind it — the outside world is the
+process invoking it — which is why it can carry several forms.
 
 ### Stateless vs stateful seam
 
-The SDK offers two halves, and the choice is about **who owns presence**:
+The SDK offers two shapes, and the choice is about **who owns presence**:
 
 - `InterfaceSession` — dial, work, close. No `worker.ready`, no tools registered,
   no claim to be callable. A **client** of the bus.
-- `InterfaceWorker` — connect, announce presence, serve tools, run backends. A
-  **service** on the bus.
+- `BaseWorker` — connect, announce presence, serve tools, run a loop, request and
+  listen. A **service** on the bus.
 
 Every shipped form here uses `InterfaceSession`, including the persistent MCP
 mode: the server holds a session open, but it is still a client — peers cannot
 call it. That is deliberate (see [§7](#7-operational-rules)). A form that should
-be callable from the bus would use `InterfaceWorker` instead, like `lark`.
+be callable from the bus would be a `BaseWorker` instead, like `lark`.
 
 ### How a call works
 

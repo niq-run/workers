@@ -393,25 +393,22 @@ export class HelloWorker {
    * then dispatch every event routed to this identity.
    */
   async run(): Promise<void> {
-    // Restore before announcing, so the first `hello.stats` already reports the
-    // counters that survived the last run.
+    // Restore before joining, so the first `hello.stats` already reports the
+    // counters that survived the last run; start() connects, announces presence
+    // and runs the bus loop.
     await this.restoreState();
-    await this.base.channel.connect();
-    await this.base.announceReady();
-
-    for await (const evt of this.base.channel.events()) {
-      this.base.dispatchExtension(evt);
-    }
+    await this.base.start();
+    await this.base.done();
   }
 
-  /** Drain in-flight handlers, then close the connection. */
+  /** Drain in-flight handlers, then leave the bus. */
   async close(): Promise<void> {
     // Handlers can schedule more work (a state write, for instance), so drain
     // until the set is empty instead of awaiting one snapshot of it.
     while (this.work.size > 0) {
       await Promise.allSettled([...this.work]);
     }
-    await this.base.channel.close();
+    await this.base.stop();
   }
 
   // ── Internals ──

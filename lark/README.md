@@ -7,37 +7,35 @@ Feishu chat (`lark.send`). Chat → worker routing is persistent and can be
 reconfigured at runtime (`lark.reason.*`). Built on
 [`@niq.run/worker-sdk`](https://www.npmjs.com/package/@niq.run/worker-sdk).
 
-## Shape: an interface worker with a Feishu backend
+## Shape: a BaseWorker with a Feishu backend
 
 This worker is split in two, and the split is the point:
 
 | Half | Owns | Where |
 |---|---|---|
-| `InterfaceWorker` (SDK) | the **niq side**: identity, ACL, presence, `worker.discover`, tool dispatch, replies, request correlation | `@niq.run/worker-sdk` |
+| `BaseWorker` (SDK) | the **niq side**: identity, ACL, presence, `worker.discover`, tool dispatch, replies, request correlation, the bus loop | `@niq.run/worker-sdk` |
 | `LarkBackend` | the **Feishu side**: the long connection, chat → reason routing, the local-file allowlist, append-to-one-message, approval-gated `lark.dirs.add` | `src/backend.ts` |
 
 The worker is assembled in `src/worker.ts`:
 
 ```ts
-const backend = new LarkBackend(opts);           // capability
-const worker = new InterfaceWorker({             // bus participation
-  id: bus.id, channel: bus, type: "lark",
-  backends: [backend],
-});
-backend.registerTools(worker);                   // the tools it serves
-await worker.start();                             // inject → connect Feishu → announce → serve
+const worker = new BaseWorker({ id: bus.id, channel: bus });  // bus participation
+worker.setPresence({ type: "lark", description: "..." });
+const backend = new LarkBackend(opts);                        // capability
+backend.setHandler(worker);                                   // the bus handle
+backend.registerTools(worker);                                // the tools it serves
+await worker.connectBus();                                    // connect the bus
+await backend.start();                                        // connect Feishu, load routing
+await worker.startServing();                                  // announce presence, serve
 ```
 
-`InterfaceWorker.start()` is the contract in order: connect the bus, call
-`backend.setHandler(handler)` (so the backend can reach inward before anything
-arrives), let the backend start its own lifetime (connect Feishu, load persisted
-routing), announce presence, then serve. Nothing in the Feishu half touches the
-bus channel directly — it publishes through the injected handler, which is what
-lets the same niq side serve a different outward surface later (another chat
-platform, a TUI).
+The order is the contract: the backend is bound and its state is loaded before
+anything can arrive, presence is announced last. Nothing in the Feishu half
+touches the bus channel directly — it sends, requests and listens through the
+worker, which is what keeps the two halves testable apart.
 
-The same shape exists in Go as `core/impl/iface` (the base) plus
-`core/impl/workers/niq` (a backend), so a bridge written here and one written in
+The same shape exists in Go: `core/workers/niq` is a `BaseWorker` with the
+far-side link as its outward half, so a bridge written here and one written in
 Go behave the same on the bus.
 
 ## Run

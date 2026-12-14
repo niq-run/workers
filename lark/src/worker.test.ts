@@ -364,17 +364,33 @@ describe("LarkWorker", () => {
     await running;
   });
 
-  it("answers worker.discover detail with every schema", async () => {
+  it("answers worker.discover cap with every capability's schema", async () => {
     const { bus, sink, sent } = fakeBus();
     const { worker } = makeWorker({ bus });
 
     const running = worker.run();
     await flush();
+    // The index names the capabilities; asking for all of them by name returns
+    // each one's schema.
+    sink.push({
+      id: "d1",
+      type: "worker.discover",
+      status: "created",
+      payload: {},
+      worker_id: "reason.0",
+      request_id: "call-index",
+      timestamp: Date.now(),
+    });
+    await flush();
+    const index = (sent.at(-1)!.evt.payload as any).responds_to as Array<{ event: string }>;
+    const names = index.map((e) => e.event);
+    expect(names).toContain("lark.send");
+
     sink.push({
       id: "d2",
       type: "worker.discover",
       status: "created",
-      payload: { detail: true },
+      payload: { cap: names },
       worker_id: "reason.0",
       request_id: "call-detail",
       timestamp: Date.now(),
@@ -384,6 +400,7 @@ describe("LarkWorker", () => {
     const reply = sent.at(-1)!;
     expect(reply.evt.type).toBe("request.completed");
     const events = (reply.evt.payload as any).responds_to as Array<Record<string, any>>;
+    expect(events.map((e) => e.event)).toEqual(names);
     for (const entry of events) {
       expect(entry.parameters).toMatchObject({ type: "object" });
       expect(entry.response).toBeDefined();
@@ -421,7 +438,7 @@ describe("LarkWorker", () => {
     const reply = sent.at(-1)!;
     expect(reply.evt.type).toBe("request.completed");
     const contract = reply.evt.payload as any;
-    expect(contract.cap).toBe("lark.send");
+    expect(contract.cap).toEqual(["lark.send"]);
     const events = contract.responds_to as Array<Record<string, any>>;
     expect(events).toHaveLength(1);
     expect(events[0].event).toBe("lark.send");

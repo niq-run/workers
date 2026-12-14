@@ -139,12 +139,12 @@ In short, a worker is a small package:
 Then register the package in the root `workspaces` array and run `npm test`,
 `npm run typecheck` and `npm run build` from the repo root.
 
-If the worker's job is to be a **seam to an outside world** (a chat platform, a
-protocol, a local harness) rather than a domain of its own, build it the way
-`lark`, `msp` and `interface` are built: the SDK's `InterfaceWorker` for the niq
-side plus a *backend* class for the outward side. `hello` is deliberately a plain
-`BaseWorker` so it shows the raw contract; the interface workers show the same
-contract with that extra split.
+Every worker is the same thing: a `BaseWorker` — identity, tools, replies,
+presence, and the bus loop with `request` / `onEvent`. A worker whose job is a
+**seam to an outside world** (a chat platform, a protocol, a local harness) keeps
+the outward half in its own class (`lark`, `msp`, `codex`, `pi` under
+`src/backend.ts`) and holds it from the assembly; the worker itself is still a
+plain `BaseWorker`. `hello` is the smallest example; `lark` shows the seam.
 
 ## Development
 

@@ -1,11 +1,10 @@
 /**
  * The Pi backend — the capability half of the pi worker.
  *
- * An *interface worker* (`InterfaceWorker` from `@niq.run/worker-sdk`) faces the
- * bus; a *backend* implements its capability. Here the capability is "drive a
- * local Pi coding agent", so this file holds everything about Pi and nothing
- * about niq: the embedded session, the turn queue, the abort handles and the
- * event fan-out.
+ * A `BaseWorker` (`@niq.run/worker-sdk`) faces the bus; this backend is the Pi
+ * side it holds. Here the capability is "drive a local Pi coding agent", so
+ * this file holds everything about Pi and nothing about niq: the embedded
+ * session, the turn queue, the abort handles and the event fan-out.
  *
  * It embeds Pi through its in-process SDK
  * (`@earendil-works/pi-coding-agent`):
@@ -31,12 +30,10 @@ import {
   createEvent,
   parseToolCall,
   s,
+  type BusHandle,
   type Event,
-  type IfaceBackend,
-  type IfaceHandler,
-  type IfaceRunnable,
-  type IfaceToolHost,
   type ToolCall,
+  type ToolHost,
 } from "@niq.run/worker-sdk";
 
 /** Namespace for this worker's event types. */
@@ -183,7 +180,7 @@ export interface PiBackendOptions {
  *
  * Publishes `pi.event` for lifecycle, tool and (optionally) text events.
  */
-export class PiBackend implements IfaceBackend, IfaceRunnable {
+export class PiBackend {
   private readonly logger: PiLogger;
   private readonly streamText: boolean;
   private readonly createSession: PiSessionFactory;
@@ -208,7 +205,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
   /** Broadcasts are chained so event order equals event order in the SDK. */
   private eventChain: Promise<void> = Promise.resolve();
 
-  private h?: IfaceHandler;
+  private h?: BusHandle;
   private readonly work = new Set<Promise<void>>();
 
   constructor(opts: PiBackendOptions = {}) {
@@ -233,7 +230,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
 
   // ── Backend: injection ──
 
-  setHandler(h: IfaceHandler): void {
+  setHandler(h: BusHandle): void {
     this.h = h;
   }
 
@@ -270,7 +267,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
   // ── Tools ──
 
   /** Attach this backend's capabilities to the worker that serves them. */
-  registerTools(host: IfaceToolHost): void {
+  registerTools(host: ToolHost): void {
     host.registerReadme(
       "Read this worker's usage guide: the Pi coding-agent bridge, its session tools and its event stream.",
       () => this.renderReadme(),
@@ -408,7 +405,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
 
   private async handleNewSession(
     call: ToolCall,
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
   ): Promise<void> {
     const session = await this.openSession(this.specFromArgs(evt.payload), true);
@@ -419,7 +416,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
 
   private async handleResume(
     call: ToolCall,
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
   ): Promise<void> {
     const path = argStr(evt.payload, "path");
@@ -440,7 +437,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
 
   private async handlePrompt(
     call: ToolCall,
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
   ): Promise<void> {
     const text = argStr(evt.payload, "text").trim();
@@ -519,7 +516,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
 
   private async handleSteer(
     call: ToolCall,
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
   ): Promise<void> {
     const session = this.requireSession();
@@ -533,7 +530,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
 
   private async handleFollowUp(
     call: ToolCall,
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
   ): Promise<void> {
     const session = this.requireSession();
@@ -545,7 +542,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
     }
   }
 
-  private async handleAbort(call: ToolCall, host: IfaceToolHost): Promise<void> {
+  private async handleAbort(call: ToolCall, host: ToolHost): Promise<void> {
     const controller = this.turnControllers[0];
     controller?.abort();
     // If the targeted turn is the one running, ask Pi to stop it too. A turn
@@ -567,7 +564,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
     }
   }
 
-  private async handleStatus(call: ToolCall, host: IfaceToolHost): Promise<void> {
+  private async handleStatus(call: ToolCall, host: ToolHost): Promise<void> {
     if (!call.callID) return;
     const session = this.session;
     await host.replyCompleted(call.callerID, call.callID, {
@@ -755,7 +752,7 @@ export class PiBackend implements IfaceBackend, IfaceRunnable {
    * request (a throwing handler would leave the caller waiting forever).
    */
   private serve(
-    host: IfaceToolHost,
+    host: ToolHost,
     evt: Event,
     fn: (call: ToolCall) => Promise<void>,
   ): void {

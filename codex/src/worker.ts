@@ -3,8 +3,8 @@
  *
  * Two halves, deliberately different owners:
  *
- *   `InterfaceWorker` (from @niq.run/worker-sdk) — the niq side: identity,
- *   presence, discover, tool dispatch, replies, request correlation.
+ *   `BaseWorker` (from @niq.run/worker-sdk) — the niq side: identity,
+ *   presence, discover, tool dispatch, replies, request correlation, the loop.
  *
  *   `CodexBackend` (./backend.js) — the Codex side: the SDK client, the thread,
  *   the turn queue and the event fan-out.
@@ -15,7 +15,7 @@
  *   niq caller ── codex.prompt ──▶ this worker ──▶ Codex thread (SDK)
  *   Codex turn events ──▶ this worker ──▶ codex.event (broadcast)
  */
-import { InterfaceWorker, type WorkerSideChannel } from "@niq.run/worker-sdk";
+import { BaseWorker, type WorkerSideChannel } from "@niq.run/worker-sdk";
 import { CodexBackend, CODEX_EVENT, CODEX_RESULT, type CodexBackendOptions } from "./backend.js";
 
 export { CodexBackend } from "./backend.js";
@@ -66,26 +66,31 @@ export interface CodexWorkerOptions extends CodexBackendOptions {
 /** The assembled codex worker: an interface worker over the Codex backend. */
 export class CodexWorker {
   readonly backend: CodexBackend;
-  readonly worker: InterfaceWorker;
+  readonly worker: BaseWorker;
 
   constructor(opts: CodexWorkerOptions) {
     const { bus, ...backendOpts } = opts;
-    this.backend = new CodexBackend(backendOpts);
-    this.worker = new InterfaceWorker({
-      id: bus.id,
-      channel: bus,
+    this.worker = new BaseWorker({ id: bus.id, channel: bus });
+    this.worker.setPresence({
       type: CODEX_WORKER_TYPE,
+      description: "Codex coding-agent worker: starts and resumes Codex threads and runs prompt turns.",
       publishes: CODEX_PUBLISHES,
-      backends: [this.backend],
     });
-    // The assembly is the one place that knows both halves, so it is where the
-    // backend's tools get attached to the worker that serves them.
+    this.backend = new CodexBackend(backendOpts);
+    // The worker IS the bus handle: the backend sends, requests and listens
+    // through it, and serves its tools on it directly.
+    this.backend.setHandler(this.worker);
     this.backend.registerTools(this.worker);
   }
 
-  /** Join the bus: connect, inject the handler, announce presence, serve. */
+  /**
+   * Join both sides: connect the bus, start the Codex side, announce presence
+   * and serve. Order matters — the backend is bound before anything can arrive.
+   */
   async connect(): Promise<void> {
-    await this.worker.start();
+    await this.worker.connectBus();
+    await this.backend.start();
+    await this.worker.startServing();
   }
 
   /** Connect, then serve until the bus stream ends or {@link close}. */
@@ -94,8 +99,12 @@ export class CodexWorker {
     await this.worker.done();
   }
 
-  /** Leave the bus and drop the Codex session. */
+  /** Stop the Codex side, then leave the bus. */
   async close(): Promise<void> {
-    await this.worker.stop();
+    try {
+      await this.backend.stop();
+    } finally {
+      await this.worker.stop();
+    }
   }
 }

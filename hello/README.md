@@ -94,7 +94,7 @@ The order is not cosmetic:
    capability contract is not in ready; it is a directed `worker.discover`.
 3. **Dispatch everything.** `dispatchExtension` routes an event to the
    extension registered for its type, and answers `worker.discover` from the
-   live registry (index / detail / cap).
+   live registry (index / cap).
 4. **Drain on shutdown.** The dispatch loop does not await handlers (one slow
    handler must not stall the loop), so the worker tracks its handler promises
    and awaits them in `close()`. Drain until the set is empty, not once: a
@@ -165,7 +165,7 @@ await this.base.replyString(call.callerID, call.callID, "hello!", call.traceID);
 |---|---|
 | `worker.ready` (broadcast, transient) | `{ type, description }`, self-excluded; presence only |
 | `worker.discover {}` → `request.completed` | the capability index: `{event, desc}` per capability |
-| `worker.discover {detail:true}` → `request.completed` | the index plus every `parameters` / `response` |
+| `worker.discover {cap:[...]}` → `request.completed` | every named capability with its `parameters` / `response` |
 | `worker.discover {cap, params?}` → `request.completed` | one capability's schema plus its notes |
 | `worker.readme` → text | your usage guide (`registerReadme`) |
 
@@ -270,7 +270,7 @@ What to assert in a new worker:
 - that a notification (no `request_id`) produces **no** reply;
 - the `worker.ready` payload: `type`, `description`, `publishes`,
   `exclude_worker_id`; there is no `watch` — the contract is discover;
-- the `worker.readme` / `worker.discover` answers (index, detail, cap);
+- the `worker.readme` / `worker.discover` answers (index, cap);
 - **state across runs**: point two workers at one `stateDir` and assert the
   second sees the first's counters — and that with no directory the reply says
   `state_mode: "memory"`;
@@ -321,19 +321,20 @@ What to assert in a new worker:
 7. `npm install`, then `npm run typecheck`, `npm test`, `npm run build` from the
    repo root.
 
-## 11. Which base class?
+## 11. Where to go next
 
-| You are building | Use | Reference |
-|---|---|---|
-| A worker with a domain of its own (timers, search, a queue…) | `BaseWorker` | **this package** |
-| A seam to an outside world — a chat platform, a protocol, a local harness | `InterfaceWorker` + a backend class | [`lark`](../lark), [`msp`](../msp), [`interface`](../interface) |
+Every worker is a `BaseWorker`: identity, extensions, replies, presence, and the
+bus loop (`start()` serves; `request()` asks a peer and awaits its reply;
+`onEvent()` observes what the worker forwards). There is no second worker base.
 
-`BaseWorker` is the raw contract: identity, extensions, replies, presence.
-`InterfaceWorker` is the same contract plus the "two halves" split — the niq side
-(identity, dispatch, replies, request correlation) stays shared, and a *backend*
-class owns the outward side and its lifetime. `lark` bridges Feishu, `msp`
-bridges an MSP world, `interface` exposes the bus to a local process (CLI form
-today). Start from `hello` for a domain worker; start from `lark` for a bridge.
+- A worker with a domain of its own (timers, search, a queue…) — extend this one.
+- A seam to an outside world (a chat platform, a protocol, an agent SDK) — still
+  a `BaseWorker`; keep the outward half in a class of its own and hold it from
+  the assembly: [`lark`](../lark), [`msp`](../msp), [`codex`](../codex),
+  [`pi`](../pi).
+- A one-shot client, not a service — use `InterfaceSession` (see
+  [`interface`](../interface)), which dials, sends, requests, streams and closes
+  without announcing presence.
 
 ## 12. Pitfalls
 
@@ -363,7 +364,7 @@ today). Start from `hello` for a domain worker; start from `lark` for a bridge.
 | `hello.stats` | `{}` | `{ greeted, names, uptime_ms, default_name, state_mode, state_dir }` |
 | `hello.set-default-name` | `{ name: string }` | `{ default_name, persisted, note }` |
 | `worker.readme` | `{}` | text: live usage guide |
-| `worker.discover` | `{}` / `{detail:true}` / `{cap, params?}` | `request.completed` → index / schemas / one capability + notes |
+| `worker.discover` | `{}` / `{cap, params?}` | `request.completed` → index / named capabilities with schemas and notes |
 
 ### Publishes
 

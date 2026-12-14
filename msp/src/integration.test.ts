@@ -7,8 +7,8 @@ import {
   type Event,
   type Extension,
   type ExtensionHandler,
-  type IfaceHandler,
-  type IfaceToolHost,
+  type BusHandle,
+  type ToolHost,
 } from "@niq.run/worker-sdk";
 import { MspBackend, MSP_TOOL_CALL } from "./backend.js";
 import { MSPNode } from "./vendor/msp-ts/index.js";
@@ -16,7 +16,7 @@ import { MSPNode } from "./vendor/msp-ts/index.js";
 const silent = { info() {}, warn() {}, error() {} };
 
 /** The tool calls this test's worker sees, recorded for assertions. */
-class RecordingHost implements IfaceToolHost {
+class RecordingHost implements ToolHost {
   readonly regs = new Map<string, { ext: Extension; handler: ExtensionHandler }>();
   readonly completed: { result: unknown }[] = [];
 
@@ -33,6 +33,7 @@ class RecordingHost implements IfaceToolHost {
     this.completed.push({ result });
   }
   async replyFailed(): Promise<void> {}
+  async replyRejected(): Promise<void> {}
 
   async invoke(event: string, payload: Record<string, unknown>): Promise<void> {
     const reg = this.regs.get(event);
@@ -46,7 +47,7 @@ class RecordingHost implements IfaceToolHost {
   }
 }
 
-class RecordingHandler implements IfaceHandler {
+class RecordingHandler implements BusHandle {
   readonly id = "worker_a";
   readonly sent: { evt: Event; targets: string[] }[] = [];
   readonly broadcasts: Event[] = [];

@@ -1,7 +1,7 @@
 {
   "name": "@niq.run/msp-worker",
   "version": "0.1.0",
-  "description": "MSP interface worker for niq — connects to an MSP world through the msp-ts SDK (vendored), exposes MSP tools/signals as niq capabilities, and lets MSP peers call back into niq.",
+  "description": "MSP bridge worker for niq — connects to an MSP world through the msp-ts SDK (vendored), exposes MSP tools/signals as niq capabilities, and lets MSP peers call back into niq.",
   "type": "module",
   "main": "./dist/worker.js",
   "types": "./dist/worker.d.ts",
@@ -32,7 +32,7 @@
     "release": "git diff --quiet && git diff --cached --quiet || { echo \"Error: git working tree not clean\" >&2; exit 1; } && npm run test && npm run typecheck && npm run build && npm version --no-git-tag-version && npm publish"
   },
   "dependencies": {
-    "@niq.run/worker-sdk": "^0.10.0",
+    "@niq.run/worker-sdk": "^0.13.0",
     "@sinclair/typebox": "^0.34.52"
   },
   "devDependencies": {

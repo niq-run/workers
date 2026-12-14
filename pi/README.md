@@ -1,6 +1,6 @@
 # @niq.run/pi-worker
 
-A niq **interface worker** that drives a local [Pi](https://pi.dev) coding agent.
+A niq worker that drives a local [Pi](https://pi.dev) coding agent.
 It embeds the in-process Pi SDK
 ([`@earendil-works/pi-coding-agent`](https://www.npmjs.com/package/@earendil-works/pi-coding-agent))
 and exposes a Pi session to the niq bus as ordinary capabilities: start a session,
@@ -19,8 +19,9 @@ Requires Node **22.19+** (Pi's own engine floor). Built on
 
 ## 1. What it is
 
-An **interface worker** is a worker whose job is a *seam*: one side faces the
-niq bus, the other faces an outside world. Here the outside world is Pi.
+A worker is a `BaseWorker`: one side faces the niq bus (identity, tools,
+presence, the loop), the other faces an outside world. Here the outside world is
+Pi, and the Pi half lives in its own backend class.
 
 ```
 niq caller ── pi.prompt ──▶ pi worker ──▶ Pi AgentSession (in-process SDK)
@@ -144,7 +145,7 @@ Source layout:
 | File | Role |
 |---|---|
 | `src/backend.ts` | the Pi side: embedded session, turn queue, abort handles, event summaries |
-| `src/worker.ts` | the assembly: `InterfaceWorker` + backend, re-exports |
+| `src/worker.ts` | the assembly: `BaseWorker` + backend, re-exports |
 | `src/start.ts` | the `niq-pi` binary: flags/env -> worker -> run |
 | `src/worker.test.ts` | protocol tests against a fake bus and a fake Pi session |
 

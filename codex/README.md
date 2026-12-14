@@ -1,6 +1,6 @@
 # @niq.run/codex-worker
 
-A niq **interface worker** that drives a local [OpenAI Codex](https://github.com/openai/codex)
+A niq worker that drives a local [OpenAI Codex](https://github.com/openai/codex)
 coding agent. It embeds the official TypeScript SDK
 ([`@openai/codex-sdk`](https://www.npmjs.com/package/@openai/codex-sdk)) and exposes
 Codex threads to the niq bus as ordinary capabilities: start a session, resume one,
@@ -18,8 +18,9 @@ and `@openai/codex-sdk`; those are its only runtime dependencies.
 
 ## 1. What it is
 
-An **interface worker** is a worker whose job is a *seam*: one side faces the
-niq bus, the other faces an outside world. Here the outside world is Codex.
+A worker is a `BaseWorker`: one side faces the niq bus (identity, tools,
+presence, the loop), the other faces an outside world. Here the outside world is
+Codex, and the Codex half lives in its own backend class.
 
 ```
 niq caller ── codex.prompt ──▶ codex worker ──▶ Codex thread (codex SDK)
@@ -137,7 +138,7 @@ Source layout:
 | File | Role |
 |---|---|
 | `src/backend.ts` | the Codex side: client, thread, turn queue, abort handles, event summaries |
-| `src/worker.ts` | the assembly: `InterfaceWorker` + backend, re-exports |
+| `src/worker.ts` | the assembly: `BaseWorker` + backend, re-exports |
 | `src/start.ts` | the `niq-codex` binary: flags/env -> worker -> run |
 | `src/worker.test.ts` | protocol tests against a fake bus and a fake Codex client |
 

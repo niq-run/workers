@@ -9,23 +9,24 @@ Built on [`@niq.run/worker-sdk`](https://www.npmjs.com/package/@niq.run/worker-s
 The MSP TypeScript SDK is **vendored** (it is not published to npm yet); see
 [`VENDORED.md`](VENDORED.md).
 
-## Shape: an interface worker with an MSP backend
+## Shape: a BaseWorker with an MSP backend
 
 | Half | Owns | Where |
 |---|---|---|
-| `InterfaceWorker` (SDK) | the **niq side**: identity, ACL, presence, `worker.discover`, tool dispatch, replies, request correlation | `@niq.run/worker-sdk` |
+| `BaseWorker` (SDK) | the **niq side**: identity, ACL, presence, `worker.discover`, tool dispatch, replies, request correlation, the bus loop | `@niq.run/worker-sdk` |
 | `MspBackend` | the **MSP side**: the node, its TCP endpoint, the discovery directory, and the tool/signal bridge in both directions | `src/backend.ts` |
 
 Assembled in `src/worker.ts`, exactly like the lark worker:
 
 ```ts
-const backend = new MspBackend(mspConfig);        // capability
-const worker = new InterfaceWorker({              // bus participation
-  id: bus.id, channel: bus, type: "msp",
-  backends: [backend],
-});
+const worker = new BaseWorker({ id: bus.id, channel: bus });  // bus participation
+worker.setPresence({ type: "msp", description: "..." });
+const backend = new MspBackend(mspConfig);                    // capability
+backend.setHandler(worker);
 backend.registerTools(worker);
-await worker.start();                              // connect bus → inject → create node → announce → serve
+await worker.connectBus();                                    // connect the bus
+await backend.start();                                        // create the MSP node
+await worker.startServing();                                  // announce presence, serve
 ```
 
 ## Quick start
@@ -169,7 +170,7 @@ node dist/start.js --help
 
 - `src/config.ts` — flag/env/default resolution.
 - `src/backend.ts` — the bridge (niq tools, MSP tools, signal forwarding).
-- `src/worker.ts` — assembly (backend + `InterfaceWorker`).
+- `src/worker.ts` — assembly (backend + `BaseWorker`).
 - `src/start.ts` — the `niq-msp` binary.
 - `src/vendor/msp-ts/` — vendored MSP SDK, pinned and patched; see
   [`VENDORED.md`](VENDORED.md).

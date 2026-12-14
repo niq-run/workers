@@ -263,10 +263,10 @@ describe("HelloWorker", () => {
     expect(String(reply.payload.result)).toContain(HELLO_GREET);
   });
 
-  it("answers worker.discover with the index, detail and publishes", async () => {
+  it("answers worker.discover with the index, a capability's schema, and publishes", async () => {
     const { fetchImpl, publishes } = fakeBus([
       { type: "worker.discover", payload: {}, requestId: "req-index" },
-      { type: "worker.discover", payload: { detail: true }, requestId: "req-detail" },
+      { type: "worker.discover", payload: { cap: [HELLO_GREET] }, requestId: "req-detail" },
     ]);
 
     await run(makeWorker(fetchImpl));
@@ -283,6 +283,7 @@ describe("HelloWorker", () => {
     expect(index.responds_to[0].parameters).toBeUndefined();
 
     const detail = replies[1].payload as any;
+    expect(detail.cap).toEqual([HELLO_GREET]);
     const greet = detail.responds_to.find((e: any) => e.event === HELLO_GREET);
     expect(greet?.parameters?.properties).toHaveProperty("name");
     expect(greet?.response?.type).toBe("string");
@@ -302,7 +303,7 @@ describe("HelloWorker", () => {
     const reply = published(publishes, "send")[0];
     expect(reply.request_id).toBe("req-note");
     const contract = reply.payload as any;
-    expect(contract.cap).toBe(HELLO_GREET);
+    expect(contract.cap).toEqual([HELLO_GREET]);
     const entry = contract.responds_to[0];
     expect(entry.event).toBe(HELLO_GREET);
     expect(String(entry.notes)).toContain("hello.greet examples");

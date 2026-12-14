@@ -343,7 +343,7 @@ input_mode: "append" }, prefixed with a <system-reminder> naming the chat id and
 asking reason to answer with lark.send.
 
 This worker is an *interface worker*: the niq side of it (identity, presence,
-tool dispatch, replies) comes from the shared InterfaceWorker base, and the
+tool dispatch, replies) comes from the shared BaseWorker, and the
 Feishu side is its backend. A reason worker never "replies to lark" — outbound
 messages are always lark.send calls.
 

@@ -1,19 +1,19 @@
 /**
  * The MSP backend — the capability half of the worker.
  *
- * An *interface worker* (`InterfaceWorker` from `@niq.run/worker-sdk`) faces the
- * bus; a *backend* implements its capability. Here the capability is "reach an
- * MSP world", so this file holds everything about MSP rather than about niq:
- * the node identity, the shared discovery directory, the TCP endpoint, and the
- * tool/signal bridge in both directions.
+ * A `BaseWorker` (`@niq.run/worker-sdk`) faces the bus; this backend is the MSP
+ * side it holds. Here the capability is "reach an MSP world", so this file
+ * holds everything about MSP rather than about niq: the node identity, the
+ * shared discovery directory, the TCP endpoint, and the tool/signal bridge in
+ * both directions.
  *
  *   niq  ── msp.nodes / msp.call / msp.publish / msp.manifest ──▶  MSP node
  *   MSP  ── niq_call / niq_send (tools on the MSP node) ────────▶  niq bus
  *   MSP  ── inbound signals ───────────────────────────────────▶  niq event
  *
  * The backend never touches the bus channel directly: it publishes through the
- * handler the interface worker injects, and it is handed the worker's tool host
- * by the assembly (`registerTools`). That is the same split as the lark worker.
+ * worker handle (`setHandler`), and it is handed the worker as its tool host
+ * (`registerTools`). That is the same split as the lark worker.
  */
 import {
   argInt,
@@ -21,11 +21,9 @@ import {
   createEvent,
   parseToolCall,
   replyValue,
+  type BusHandle,
   type Event,
-  type IfaceBackend,
-  type IfaceHandler,
-  type IfaceRunnable,
-  type IfaceToolHost,
+  type ToolHost,
 } from "@niq.run/worker-sdk";
 import { Type } from "@sinclair/typebox";
 import {
@@ -144,7 +142,7 @@ function defaultNodeFactory(nodeID: string, opts: MspNodeOptionsLike): MspNodeLi
  * inspect a manifest), exposes two tools on the MSP node so peers can call back
  * into niq, and forwards inbound MSP signals as a niq event.
  */
-export class MspBackend implements IfaceBackend, IfaceRunnable {
+export class MspBackend {
   private readonly nodeID: string;
   private readonly nodesDir: string;
   private readonly host: string;
@@ -158,10 +156,10 @@ export class MspBackend implements IfaceBackend, IfaceRunnable {
   private readonly nodeFactory: (id: string, opts: MspNodeOptionsLike) => MspNodeLike;
   private readonly logger: MspLogger;
 
-  /** The handles into niq; injected by the interface worker before start. */
-  private h?: IfaceHandler;
+  /** The bus handle: the BaseWorker this backend is bound to before start. */
+  private h?: BusHandle;
   /** The worker that serves this backend's tools; set by {@link registerTools}. */
-  private host_?: IfaceToolHost;
+  private host_?: ToolHost;
   private node?: MspNodeLike;
   /** In-flight signal forwardings, awaited on stop. */
   private readonly work = new Set<Promise<void>>();
@@ -190,18 +188,18 @@ export class MspBackend implements IfaceBackend, IfaceRunnable {
    * a served tool, and everything MSP → niq is pushed (send/broadcast). A future
    * subscription-style feature would be an ordinary `onEvent` registration here.
    */
-  setHandler(h: IfaceHandler): void {
+  setHandler(h: BusHandle): void {
     this.h = h;
   }
 
   /** The handles, or an error when the backend is used before injection. */
-  private handler(): IfaceHandler {
+  private handler(): BusHandle {
     if (!this.h) throw new Error(`[${NS}] backend used before setHandler`);
     return this.h;
   }
 
   /** The tool host, or an error when tools were not registered. */
-  private toolHost(): IfaceToolHost {
+  private toolHost(): ToolHost {
     if (!this.host_) throw new Error(`[${NS}] backend used before registerTools`);
     return this.host_;
   }
@@ -259,7 +257,7 @@ export class MspBackend implements IfaceBackend, IfaceRunnable {
    * Register this backend's tools on the worker that serves them. The assembly
    * calls this because it is the only place that knows both halves.
    */
-  registerTools(host: IfaceToolHost): void {
+  registerTools(host: ToolHost): void {
     this.host_ = host;
 
     host.registerReadme(

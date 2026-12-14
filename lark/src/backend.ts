@@ -1,24 +1,21 @@
 /**
  * The Lark backend — the capability half of the worker.
  *
- * An *interface worker* (`InterfaceWorker` from `@niq.run/worker-sdk`) faces the
- * bus; a *backend* implements its capability. Here the capability is "reach
- * Feishu", so this file holds everything that is about Feishu rather than about
- * niq: the long connection, the chat → reason routing, the append-to-one-message
- * behaviour, and the approval-gated local-file allowlist.
+ * A `BaseWorker` (`@niq.run/worker-sdk`) faces the bus; this backend is the
+ * Feishu side it holds. Here the capability is "reach Feishu", so this file
+ * holds everything that is about Feishu rather than about niq: the long
+ * connection, the chat → reason routing, the append-to-one-message behaviour,
+ * and the approval-gated local-file allowlist.
  *
- * It gets the bus handles through `setHandler` and publishes/receives through
- * them; it never touches the channel directly. That is the same split as Go's
- * `core/impl/workers/niq` (an `iface.Worker` plus a `niq.Backend`).
+ * It receives the worker through `setHandler` and sends/requests/listens through
+ * that handle; it never touches the channel directly.
  */
 import {
   createEvent,
   EventType,
+  type BusHandle,
   type Event,
-  type IfaceBackend,
-  type IfaceHandler,
-  type IfaceRunnable,
-  type IfaceToolHost,
+  type ToolHost,
 } from "@niq.run/worker-sdk";
 import { Type } from "@sinclair/typebox";
 import {
@@ -100,7 +97,7 @@ const NS = "lark";
  * call. Inbound `approval.decision` events are ordinary interest, registered on
  * the handler in {@link setHandler}.
  */
-export class LarkBackend implements IfaceBackend, IfaceRunnable {
+export class LarkBackend {
   private readonly lark: LarkChannel;
   private readonly systemReminder: string;
   private readonly echo: boolean;
@@ -111,9 +108,9 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
   private readonly approver: string;
 
   /** The handles into niq; injected by the interface worker before it starts. */
-  private h?: IfaceHandler;
+  private h?: BusHandle;
   /** The worker that serves this backend's tools; set by {@link registerTools}. */
-  private host?: IfaceToolHost;
+  private host?: ToolHost;
   /** Resolves once the bus is connected AND persisted state is loaded. */
   private ready!: Promise<void>;
   private markReady!: () => void;
@@ -211,7 +208,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
    * Both are ordinary events addressed to this worker, so they are interest
    * registrations, not tools.
    */
-  setHandler(h: IfaceHandler): void {
+  setHandler(h: BusHandle): void {
     this.h = h;
     h.onEvent((evt) => this.handleApprovalReply(evt), [
       APPROVAL_DECISION,
@@ -221,7 +218,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
   }
 
   /** The handles, or an error when the backend is used before injection. */
-  private bus(): IfaceHandler {
+  private bus(): BusHandle {
     if (!this.h) throw new Error(`[${NS}] backend used before setHandler`);
     return this.h;
   }
@@ -252,7 +249,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
    * calls this because it is the only place that knows both halves (mirrors Go's
    * `niq.Backend.RegisterTools`).
    */
-  registerTools(host: IfaceToolHost): void {
+  registerTools(host: ToolHost): void {
     this.host = host;
     // The narrative first, then the capabilities. Per-capability prose is
     // discover's cap mode now; the generic help capability was removed.
@@ -511,7 +508,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
    * carrying `target` (chat_id / open_id / user_id, falling back to the default
    * user) and either text or a media source.
    */
-  private async handleLarkSend(evt: Event, host: IfaceToolHost): Promise<void> {
+  private async handleLarkSend(evt: Event, host: ToolHost): Promise<void> {
     const tc = toolCall(evt);
     const target =
       argStr(tc.args, "target") ||
@@ -610,7 +607,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
    * Serve `lark.reason.set`: route a chat to a worker (`chat_id`) or set the
    * default. Persists the change so it survives a restart.
    */
-  private async handleReasonSet(evt: Event, host: IfaceToolHost): Promise<void> {
+  private async handleReasonSet(evt: Event, host: ToolHost): Promise<void> {
     const tc = toolCall(evt);
     const workerId = argStr(tc.args, "worker_id") || argStr(tc.args, "workerId");
     const chatId = argStr(tc.args, "chat_id") || argStr(tc.args, "chatId");
@@ -631,7 +628,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
   }
 
   /** Serve `lark.reason.get`: return the current routing as a structured reply. */
-  private async handleReasonGet(evt: Event, host: IfaceToolHost): Promise<void> {
+  private async handleReasonGet(evt: Event, host: ToolHost): Promise<void> {
     const tc = toolCall(evt);
     // Structured reply: the object IS the payload, so a caller (or a PTC script)
     // reads the fields instead of parsing a JSON string.
@@ -656,7 +653,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
    * request is the consent and applies directly; any other caller is parked
    * behind an `approval.request` and answered when the verdict arrives.
    */
-  private async handleDirsAdd(evt: Event, host: IfaceToolHost): Promise<void> {
+  private async handleDirsAdd(evt: Event, host: ToolHost): Promise<void> {
     const tc = toolCall(evt);
     const rawPath = argStr(tc.args, "path") || argStr(tc.args, "dir");
     if (!rawPath.trim()) {
@@ -673,7 +670,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
   }
 
   /** Serve `lark.dirs.get`: the current allowlist plus the configured approver. */
-  private async handleDirsGet(evt: Event, host: IfaceToolHost): Promise<void> {
+  private async handleDirsGet(evt: Event, host: ToolHost): Promise<void> {
     const tc = toolCall(evt);
     await host.replyCompleted(
       tc.callerID,
@@ -690,7 +687,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
   private async applyDirAdd(
     tc: { callID: string; callerID: string; traceID: string },
     path: string,
-    host: IfaceToolHost,
+    host: ToolHost,
   ): Promise<void> {
     this.setAllowedFileDirs([...this.allowedFileDirs, path]);
     await this.persistState();
@@ -716,7 +713,7 @@ export class LarkBackend implements IfaceBackend, IfaceRunnable {
   private async requestDirApproval(
     tc: { callID: string; callerID: string; traceID: string; args: Record<string, unknown> },
     path: string,
-    host: IfaceToolHost,
+    host: ToolHost,
   ): Promise<void> {
     const exists = await isDirectory(path);
 

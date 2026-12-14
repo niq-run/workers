@@ -3,9 +3,8 @@
  *
  * Two halves, deliberately different owners:
  *
- *   `InterfaceWorker` (from @niq.run/worker-sdk) — the niq side: identity, ACL,
- *   presence, discover, tool dispatch, replies, request correlation. Shared with
- *   every other interface worker (the WebUI, a TUI, another chat bridge).
+ *   `BaseWorker` (from @niq.run/worker-sdk) — the niq side: identity, ACL,
+ *   presence, discover, tool dispatch, replies, request correlation, the loop.
  *
  *   `LarkBackend` (./backend.js) — the Feishu side: the long connection, the
  *   chat → reason routing, the local-file allowlist, append-to-one-message.
@@ -23,7 +22,7 @@
  * `lark.dirs.*` tools; an allowlist addition from anyone but the approver is
  * parked behind an `approval.request`.
  */
-import { InterfaceWorker, type WorkerSideChannel } from "@niq.run/worker-sdk";
+import { BaseWorker, type WorkerSideChannel } from "@niq.run/worker-sdk";
 import { LarkBackend, type LarkBackendOptions } from "./backend.js";
 
 export { LarkBackend } from "./backend.js";
@@ -51,37 +50,37 @@ export const LARK_PUBLISHES = [
   { type: "worker.input", description: "Feishu messages forwarded to reason" },
 ];
 
-/** The assembled lark worker: an interface worker over the Feishu backend. */
+/** The assembled lark worker: a BaseWorker over the Feishu backend. */
 export class LarkWorker {
   readonly backend: LarkBackend;
-  readonly worker: InterfaceWorker;
+  readonly worker: BaseWorker;
 
   constructor(opts: LarkWorkerOptions) {
     const { bus, ...backendOpts } = opts;
-    this.backend = new LarkBackend(backendOpts);
-    this.worker = new InterfaceWorker({
-      id: bus.id,
-      channel: bus,
+    this.worker = new BaseWorker({ id: bus.id, channel: bus });
+    this.worker.setPresence({
       type: LARK_WORKER_TYPE,
+      description: "Lark/Feishu bridge: forwards Feishu messages to a reason worker and sends replies back.",
       publishes: LARK_PUBLISHES,
-      backends: [this.backend],
     });
-    // The assembly is the one place that knows both halves, so it is where a
-    // backend's tools get attached to the worker that serves them (mirrors Go's
-    // `niq.Backend.RegisterTools`).
+    this.backend = new LarkBackend(backendOpts);
+    // The worker IS the bus handle: the backend sends, requests and listens
+    // through it, and serves its tools on it directly.
+    this.backend.setHandler(this.worker);
     this.backend.registerTools(this.worker);
   }
 
   /**
-   * Join the bus: connect, inject the handler into the backend, connect Feishu,
-   * load the persisted routing, announce presence, then serve.
+   * Join the bus: connect, connect Feishu, load the persisted routing, announce
+   * presence, then serve.
    *
-   * The order is the contract: `setHandler` before any backend lifetime, the
-   * backend's state loaded before the first message is forwarded, presence
-   * announced last.
+   * The order is the contract: the backend is bound and its state is loaded
+   * before the first message is forwarded, presence announced last.
    */
   async connect(): Promise<void> {
-    await this.worker.start();
+    await this.worker.connectBus();
+    await this.backend.start();
+    await this.worker.startServing();
   }
 
   /** Connect, then serve until the bus stream ends or {@link close}. */
@@ -90,9 +89,13 @@ export class LarkWorker {
     await this.worker.done();
   }
 
-  /** Leave the bus and disconnect Feishu. */
+  /** Disconnect Feishu, then leave the bus. */
   async close(): Promise<void> {
-    await this.worker.stop();
+    try {
+      await this.backend.stop();
+    } finally {
+      await this.worker.stop();
+    }
   }
 }
 

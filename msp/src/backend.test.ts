@@ -4,8 +4,8 @@ import {
   type Event,
   type Extension,
   type ExtensionHandler,
-  type IfaceHandler,
-  type IfaceToolHost,
+  type BusHandle,
+  type ToolHost,
 } from "@niq.run/worker-sdk";
 import {
   MSP_NIQ_CALL,
@@ -113,7 +113,7 @@ class FakeNode implements MspNodeLike {
   }
 }
 
-class FakeHost implements IfaceToolHost {
+class FakeHost implements ToolHost {
   readonly regs = new Map<string, { ext: Extension; handler: ExtensionHandler }>();
   readonly completed: {
     callerID: string;
@@ -157,6 +157,8 @@ class FakeHost implements IfaceToolHost {
     this.failed.push({ callerID, callID, error, traceID });
   }
 
+  async replyRejected(): Promise<void> {}
+
   /** Invoke a served niq tool as a caller would. */
   async invoke(event: string, payload: Record<string, unknown>): Promise<void> {
     const reg = this.regs.get(event);
@@ -165,7 +167,7 @@ class FakeHost implements IfaceToolHost {
   }
 }
 
-class FakeHandler implements IfaceHandler {
+class FakeHandler implements BusHandle {
   readonly id = "worker_a";
   readonly sent: { evt: Event; targets: string[] }[] = [];
   readonly broadcasts: Event[] = [];
