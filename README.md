@@ -26,7 +26,9 @@ workers/
 ├── hello/             # @niq.run/hello-worker     — reference example (bin: niq-hello)
 ├── interface/         # @niq.run/interface-worker — generic interface worker, CLI + MCP (bin: niq-interface)
 ├── lark/              # @niq.run/lark-worker      — Feishu WebSocket bridge (bin: niq-lark)
-└── msp/               # @niq.run/msp-worker       — MSP world bridge (bin: niq-msp)
+├── msp/               # @niq.run/msp-worker       — MSP world bridge (bin: niq-msp)
+├── codex/             # @niq.run/codex-worker     — Codex coding-agent bridge (bin: niq-codex)
+└── pi/                # @niq.run/pi-worker        — Pi coding-agent bridge (bin: niq-pi)
 ```
 
 - Each worker is an independent npm package with its own `bin`, e.g.
@@ -85,6 +87,8 @@ import { LarkWorker, larkConfigFromEnv } from "@niq.run/lark-worker";
 | `@niq.run/interface-worker` | `niq-interface` | Generic out-of-process interface worker: CLI and stdio MCP (one-shot, or persistent with an in-memory inbox for send-then-poll). Dials a niq bus from a multi-source credential file matching the WebUI's remote-worker connect block, sends directed events, requests a reply, streams events. The remote counterpart of the built-in interface worker; ships a companion agent skill (`niq-interface skill install`) |
 | `@niq.run/lark-worker` | `niq-lark` | Feishu long-connection bridge: connects to Lark over WebSocket and forwards inbound messages to a reason worker, selected per-chat via a persistent routing map (per-chat → default → fallback), pushing the reason reply (its `send_message` → `worker.input`) back to the Feishu chat |
 | `@niq.run/msp-worker` | `niq-msp` | MSP world bridge: joins an MSP world through the vendored MSP TypeScript SDK, serves `msp.nodes` / `msp.call` / `msp.publish` / `msp.manifest` to niq, exposes `niq_call` / `niq_send` to MSP peers, and forwards inbound MSP signals as niq events |
+| `@niq.run/codex-worker` | `niq-codex` | Codex coding-agent bridge: drives OpenAI Codex threads through `@openai/codex-sdk` — `codex.session.new` / `codex.session.resume` / `codex.prompt` / `codex.status` / `codex.abort`, streaming summarized turn events as `codex.event` |
+| `@niq.run/pi-worker` | `niq-pi` | Pi coding-agent bridge: embeds `@earendil-works/pi-coding-agent` in-process — `pi.session.new` / `pi.session.resume` / `pi.prompt` / `pi.steer` / `pi.follow-up` / `pi.abort` / `pi.status`, streaming summarized session events as `pi.event` |
 
 ## Agent bootstrap: interface worker from a repo URL
 

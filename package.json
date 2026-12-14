@@ -7,7 +7,9 @@
     "hello",
     "interface",
     "lark",
-    "msp"
+    "msp",
+    "codex",
+    "pi"
   ],
   "scripts": {
     "build": "npm run build --workspaces",

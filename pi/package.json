@@ -1,0 +1,45 @@
+{
+  "name": "@niq.run/pi-worker",
+  "version": "0.1.0",
+  "description": "Pi coding-agent interface worker for niq — embeds @earendil-works/pi-coding-agent in-process: start or resume sessions, prompt, steer, follow up, abort and stream events.",
+  "type": "module",
+  "main": "./dist/worker.js",
+  "types": "./dist/worker.d.ts",
+  "bin": {
+    "niq-pi": "./dist/start.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/niq-run/workers.git"
+  },
+  "homepage": "https://www.npmjs.com/package/@niq.run/pi-worker",
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "prepare": "npm run build",
+    "release": "git diff --quiet && git diff --cached --quiet || { echo \"Error: git working tree not clean\" >&2; exit 1; } && npm run test && npm run typecheck && npm run build && npm version --no-git-tag-version && npm publish"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@niq.run/worker-sdk": "^0.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.0"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "license": "MIT"
+}

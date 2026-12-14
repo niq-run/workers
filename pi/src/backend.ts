@@ -1,0 +1,1030 @@
+/**
+ * The Pi backend — the capability half of the pi worker.
+ *
+ * An *interface worker* (`InterfaceWorker` from `@niq.run/worker-sdk`) faces the
+ * bus; a *backend* implements its capability. Here the capability is "drive a
+ * local Pi coding agent", so this file holds everything about Pi and nothing
+ * about niq: the embedded session, the turn queue, the abort handles and the
+ * event fan-out.
+ *
+ * It embeds Pi through its in-process SDK
+ * (`@earendil-works/pi-coding-agent`):
+ *
+ *   createAgentSession(options)   -> { session, modelFallbackMessage? }
+ *   session.prompt(text)          one turn; resolves when the run finishes
+ *   session.steer / followUp      queue input into a running turn
+ *   session.abort()               stop the active run
+ *   session.subscribe(fn)         stream events (messages, tools, compaction…)
+ *   session.dispose()             release the session
+ *
+ * The backend keeps ONE active Pi session per worker instance, mirroring the
+ * codex worker: a niq worker identity is a session. `pi.session.new` and
+ * `pi.session.resume` replace it; the session id / file are returned on every
+ * reply so a caller can carry the conversation elsewhere.
+ */
+import {
+  createAgentSession,
+  ModelRuntime,
+  SessionManager,
+} from "@earendil-works/pi-coding-agent";
+import {
+  createEvent,
+  parseToolCall,
+  s,
+  type Event,
+  type IfaceBackend,
+  type IfaceHandler,
+  type IfaceRunnable,
+  type IfaceToolHost,
+  type ToolCall,
+} from "@niq.run/worker-sdk";
+
+/** Namespace for this worker's event types. */
+export const NS = "pi";
+
+/** Start a new Pi session. */
+export const PI_SESSION_NEW = "pi.session.new";
+/** Resume a persisted Pi session (by file path, or the most recent one). */
+export const PI_SESSION_RESUME = "pi.session.resume";
+/** Run one prompt turn on the active session. */
+export const PI_PROMPT = "pi.prompt";
+/** Queue a steering message into the running turn. */
+export const PI_STEER = "pi.steer";
+/** Queue a follow-up message for after the running turn. */
+export const PI_FOLLOW_UP = "pi.follow-up";
+/** Abort the turn currently running. */
+export const PI_ABORT = "pi.abort";
+/** Read the backend's current session state. */
+export const PI_STATUS = "pi.status";
+/** Broadcast: a summarized Pi session event. */
+export const PI_EVENT = "pi.event";
+/** Directed result of a turn (or broadcast when no target is configured). */
+export const PI_RESULT = "pi.result";
+
+/** Thinking levels accepted by Pi. */
+export type PiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
+/** A Pi session event, kept loose: the SDK's union grows over time. */
+export interface PiEventLike {
+  type: string;
+  [key: string]: unknown;
+}
+
+/**
+ * The slice of Pi's `AgentSession` this backend uses. Keeping it structural is
+ * what lets tests drive the backend with a fake session instead of a model.
+ */
+export interface PiSessionLike {
+  readonly sessionId: string;
+  readonly sessionFile: string | undefined;
+  readonly isStreaming: boolean;
+  readonly messages: readonly unknown[];
+  readonly model: { provider: string; id: string } | undefined;
+  readonly thinkingLevel: string;
+  prompt(text: string, options?: { streamingBehavior?: "steer" | "followUp" }): Promise<void>;
+  steer(text: string): Promise<"queued" | "handled">;
+  followUp(text: string): Promise<"queued" | "handled">;
+  abort(): Promise<void>;
+  subscribe(listener: (event: PiEventLike) => void): () => void;
+  dispose(): void;
+  getLastAssistantText(): string | undefined;
+}
+
+/** How a session is opened: defaults from the constructor, overrides per call. */
+export interface PiSessionSpec {
+  cwd?: string;
+  agentDir?: string;
+  provider?: string;
+  model?: string;
+  thinkingLevel?: PiThinkingLevel;
+  tools?: string[];
+  /** Persist the transcript on disk (default true). */
+  persist?: boolean;
+  /** Custom directory for session files. */
+  sessionDir?: string;
+  /** Open this exact session file. */
+  resumePath?: string;
+  /** Continue the most recent session in `cwd`. */
+  continueRecent?: boolean;
+}
+
+/** What the session factory returns. */
+export interface PiCreateResultLike {
+  session: PiSessionLike;
+  /** Set when Pi restored a session with a different model than requested. */
+  modelFallbackMessage?: string;
+}
+
+/** Builds a Pi session. Injectable so tests never need a model or credentials. */
+export type PiSessionFactory = (spec: PiSessionSpec) => Promise<PiCreateResultLike>;
+
+/** Where diagnostics go. */
+export interface PiLogger {
+  info(message: string, ...args: unknown[]): void;
+  warn(message: string, ...args: unknown[]): void;
+  error(message: string, ...args: unknown[]): void;
+}
+
+/** Default logger: everything to stderr, because stdout is the data channel. */
+export const DEFAULT_PI_LOGGER: PiLogger = {
+  info: (message, ...args) => console.error(message, ...args),
+  warn: (message, ...args) => console.error(message, ...args),
+  error: (message, ...args) => console.error(message, ...args),
+};
+
+/** Constructor options: Pi side plus injectable factory for tests. */
+export interface PiBackendOptions {
+  /** Working directory for the agent and its tools. Defaults to the process cwd. */
+  cwd?: string;
+  /** Pi's global config directory (default: ~/.pi/agent). */
+  agentDir?: string;
+  /** Provider id for the model, with `model`. */
+  provider?: string;
+  /** Model id, e.g. `claude-sonnet-4`. */
+  model?: string;
+  /** Thinking level for the session. */
+  thinkingLevel?: PiThinkingLevel;
+  /** Tool allowlist (e.g. ["read", "bash"]). Empty means Pi's defaults. */
+  tools?: string[];
+  /** Persist transcripts (default true). */
+  persist?: boolean;
+  /** Custom session directory. */
+  sessionDir?: string;
+  /** Broadcast text deltas as `pi.event` (default false: lifecycle events only). */
+  streamText?: boolean;
+  /** Use an already-built session factory (tests, embedding). */
+  createSession?: PiSessionFactory;
+  /**
+   * Worker id that receives turn results as directed `pi.result` events.
+   * Empty means results are only broadcast (and only for `wait: false` turns).
+   * A `pi.prompt` call may override it with `target`.
+   */
+  resultTarget?: string;
+  /**
+   * Also forward every session event to `resultTarget` as a directed
+   * `pi.event` (default false: only the final result is forwarded).
+   */
+  forwardEvents?: boolean;
+  /** Diagnostics sink. Defaults to stderr. */
+  logger?: PiLogger;
+}
+
+/**
+ * The Pi ⇄ niq bridge, as a backend.
+ *
+ * Serves:
+ *   pi.session.new   start a session
+ *   pi.session.resume open one by file, or the most recent
+ *   pi.prompt        run a turn (blocking by default)
+ *   pi.steer         steer the running turn
+ *   pi.follow-up     queue after the running turn
+ *   pi.abort         abort the running turn
+ *   pi.status        current session state
+ *
+ * Publishes `pi.event` for lifecycle, tool and (optionally) text events.
+ */
+export class PiBackend implements IfaceBackend, IfaceRunnable {
+  private readonly logger: PiLogger;
+  private readonly streamText: boolean;
+  private readonly createSession: PiSessionFactory;
+  private readonly defaultSpec: PiSessionSpec;
+  private readonly resultTarget: string;
+  private readonly forwardEvents: boolean;
+
+  private session?: PiSessionLike;
+  private unsubscribe?: () => void;
+  private spec: PiSessionSpec = {};
+  private modelFallbackMessage = "";
+
+  /** Serializes prompt turns: one prompt at a time per session. */
+  private queue: Promise<unknown> = Promise.resolve();
+  private active = false;
+  private queued = 0;
+  private readonly turnControllers: AbortController[] = [];
+  private activeController?: AbortController;
+  /** Forwarding policy of the turn currently running (set at turn start). */
+  private forward?: { target: string; events: boolean };
+
+  /** Broadcasts are chained so event order equals event order in the SDK. */
+  private eventChain: Promise<void> = Promise.resolve();
+
+  private h?: IfaceHandler;
+  private readonly work = new Set<Promise<void>>();
+
+  constructor(opts: PiBackendOptions = {}) {
+    this.logger = opts.logger ?? DEFAULT_PI_LOGGER;
+    this.streamText = opts.streamText ?? false;
+    this.createSession = opts.createSession ?? createDefaultSession;
+    this.resultTarget = opts.resultTarget?.trim() ?? "";
+    this.forwardEvents = opts.forwardEvents ?? false;
+    this.defaultSpec = {
+      ...(opts.cwd ? { cwd: opts.cwd } : {}),
+      ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
+      ...(opts.provider ? { provider: opts.provider } : {}),
+      ...(opts.model ? { model: opts.model } : {}),
+      ...(opts.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
+      ...(opts.tools?.length ? { tools: [...opts.tools] } : {}),
+      ...(opts.persist !== undefined ? { persist: opts.persist } : {}),
+      ...(opts.sessionDir ? { sessionDir: opts.sessionDir } : {}),
+    };
+    // Until a session is opened, status reports the configured defaults.
+    this.spec = { ...this.defaultSpec };
+  }
+
+  // ── Backend: injection ──
+
+  setHandler(h: IfaceHandler): void {
+    this.h = h;
+  }
+
+  // ── Runnable: lifetime ──
+
+  /** Nothing to connect: the Pi session is created lazily on first use. */
+  async start(): Promise<void> {
+    this.logger.info(
+      `[${NS}] backend ready (cwd=${this.defaultSpec.cwd ?? process.cwd()} model=${modelLabelFromSpec(this.defaultSpec) || "pi-default"})`,
+    );
+  }
+
+  /** Abort in-flight work, drain the queue, then dispose the session. */
+  async stop(): Promise<void> {
+    for (const controller of this.turnControllers) controller.abort();
+    if (this.session) {
+      try {
+        await this.session.abort();
+      } catch {
+        // an already-idle session may reject; nothing to do
+      }
+    }
+    await this.queue.catch(() => {});
+    while (this.work.size > 0) {
+      await Promise.allSettled([...this.work]);
+    }
+    await this.eventChain.catch(() => {});
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.session?.dispose();
+    this.session = undefined;
+  }
+
+  // ── Tools ──
+
+  /** Attach this backend's capabilities to the worker that serves them. */
+  registerTools(host: IfaceToolHost): void {
+    host.registerReadme(
+      "Read this worker's usage guide: the Pi coding-agent bridge, its session tools and its event stream.",
+      () => this.renderReadme(),
+    );
+
+    host.register(
+      {
+        event: PI_SESSION_NEW,
+        description:
+          "Start a new Pi session. Replaces the current session; subsequent prompts run on it.",
+        parameters: s.object({
+          cwd: s.optional(s.string("Working directory for the agent and its tools")),
+          provider: s.optional(s.string("Provider id for the model")),
+          model: s.optional(s.string("Model id (requires provider)")),
+          thinking_level: s.optional(
+            s.enumOf(
+              ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+              "Thinking level",
+            ),
+          ),
+          tools: s.optional(s.array(s.string(), "Tool allowlist, e.g. read, bash, edit")),
+          persist: s.optional(s.boolean("Persist the transcript on disk (default true)")),
+        }),
+        response: sessionSchema(),
+      },
+      (evt) => this.serve(host, evt, (call) => this.handleNewSession(call, host, evt)),
+    );
+
+    host.register(
+      {
+        event: PI_SESSION_RESUME,
+        description:
+          "Resume a persisted Pi session: open a specific session file, or continue the most recent one in cwd. Replaces the current session.",
+        parameters: s.object({
+          path: s.optional(s.string("Session file to open")),
+          cwd: s.optional(s.string("Working directory for the agent and its tools")),
+          continue_recent: s.optional(
+            s.boolean("Continue the most recent session in cwd when no path is given"),
+          ),
+        }),
+        response: sessionSchema(),
+      },
+      (evt) => this.serve(host, evt, (call) => this.handleResume(call, host, evt)),
+    );
+
+    host.register(
+      {
+        event: PI_PROMPT,
+        description:
+          "Send a prompt to the active Pi session and run one turn. Creates a session if none exists. By default waits for the turn and replies with the last assistant text; with wait=false it replies immediately and delivers the result as pi.event.",
+        parameters: s.object({
+          text: s.string("The prompt / user message"),
+          wait: s.optional(s.boolean("Wait for the turn to finish (default true)")),
+          target: s.optional(
+            s.string(
+              "Worker id that receives the turn result as a directed pi.result event (overrides the configured target)",
+            ),
+          ),
+          forward_events: s.optional(
+            s.boolean(
+              "Forward every session event to the target as pi.event (default: the worker's setting)",
+            ),
+          ),
+        }),
+        response: s.object({
+          session_id: s.string("Pi session id"),
+          session_file: s.string("Session file, empty when not persisted"),
+          response: s.string("Last assistant text (empty when wait=false)"),
+        }),
+      },
+      (evt) => this.serve(host, evt, (call) => this.handlePrompt(call, host, evt)),
+    );
+
+    host.register(
+      {
+        event: PI_STEER,
+        description:
+          "Queue a steering message into the running turn (delivered after the current assistant turn and its tool calls).",
+        parameters: s.object({ text: s.string("The steering message") }),
+        response: s.object({
+          disposition: s.enumOf(["queued", "handled"], "What Pi did with the message"),
+        }),
+      },
+      (evt) => this.serve(host, evt, (call) => this.handleSteer(call, host, evt)),
+    );
+
+    host.register(
+      {
+        event: PI_FOLLOW_UP,
+        description:
+          "Queue a follow-up message for after the running turn finishes.",
+        parameters: s.object({ text: s.string("The follow-up message") }),
+        response: s.object({
+          disposition: s.enumOf(["queued", "handled"], "What Pi did with the message"),
+        }),
+      },
+      (evt) => this.serve(host, evt, (call) => this.handleFollowUp(call, host, evt)),
+    );
+
+    host.register(
+      {
+        event: PI_ABORT,
+        description: "Abort the Pi turn currently running (or the next queued one).",
+        parameters: s.object({}),
+        response: s.object({
+          aborted: s.boolean("Whether a turn was asked to abort"),
+        }),
+      },
+      (evt) => this.serve(host, evt, (call) => this.handleAbort(call, host)),
+    );
+
+    host.register(
+      {
+        event: PI_STATUS,
+        description: "Return the active Pi session and turn state.",
+        parameters: s.object({}),
+        response: s.object({
+          has_session: s.boolean("Whether a session exists"),
+          session_id: s.string("Pi session id"),
+          session_file: s.string("Session file, empty when not persisted"),
+          busy: s.boolean("Whether a turn is running right now"),
+          queued: s.integer("Prompts waiting behind the running turn"),
+          streaming: s.boolean("Whether the session is streaming"),
+          model: s.string("provider/model, empty when unset"),
+          thinking_level: s.string("Current thinking level"),
+          messages: s.integer("Messages in the session transcript"),
+          result_target: s.string("Worker id receiving turn results, empty when unset"),
+        }),
+      },
+      (evt) => this.serve(host, evt, (call) => this.handleStatus(call, host)),
+    );
+  }
+
+  // ── Handlers ──
+
+  private async handleNewSession(
+    call: ToolCall,
+    host: IfaceToolHost,
+    evt: Event,
+  ): Promise<void> {
+    const session = await this.openSession(this.specFromArgs(evt.payload), true);
+    if (call.callID) {
+      await host.replyCompleted(call.callerID, call.callID, this.sessionInfo(session), call.traceID);
+    }
+  }
+
+  private async handleResume(
+    call: ToolCall,
+    host: IfaceToolHost,
+    evt: Event,
+  ): Promise<void> {
+    const path = argStr(evt.payload, "path");
+    const continueRecent = evt.payload["continue_recent"] === true;
+    if (!path && !continueRecent) {
+      throw new Error("provide path (a session file) or continue_recent: true");
+    }
+    const spec: PiSessionSpec = {
+      ...(path ? { resumePath: path } : {}),
+      ...(continueRecent ? { continueRecent: true } : {}),
+      ...(argStr(evt.payload, "cwd") ? { cwd: argStr(evt.payload, "cwd") } : {}),
+    };
+    const session = await this.openSession(spec, true);
+    if (call.callID) {
+      await host.replyCompleted(call.callerID, call.callID, this.sessionInfo(session), call.traceID);
+    }
+  }
+
+  private async handlePrompt(
+    call: ToolCall,
+    host: IfaceToolHost,
+    evt: Event,
+  ): Promise<void> {
+    const text = argStr(evt.payload, "text").trim();
+    if (!text) {
+      if (call.callID) {
+        await host.replyFailed(call.callerID, call.callID, "text is required", call.traceID);
+      }
+      return;
+    }
+    const wait = evt.payload["wait"] !== false;
+    const target = argStr(evt.payload, "target") || this.resultTarget;
+    const forwardEvents =
+      typeof evt.payload["forward_events"] === "boolean"
+        ? evt.payload["forward_events"]
+        : this.forwardEvents;
+    const session = await this.openSession({}, false);
+
+    const turn = this.enqueueTurn(async (signal) => {
+      if (signal.aborted) throw new Error("turn aborted before it started");
+      this.active = true;
+      this.activeController = this.turnControllers[0];
+      this.forward = { target, events: forwardEvents };
+      try {
+        await session.prompt(text);
+        await this.eventChain;
+        return {
+          session_id: session.sessionId,
+          session_file: session.sessionFile ?? "",
+          response: session.getLastAssistantText() ?? "",
+        };
+      } finally {
+        this.active = false;
+        this.activeController = undefined;
+        this.forward = undefined;
+      }
+    });
+
+    if (!wait) {
+      if (call.callID) {
+        await host.replyCompleted(
+          call.callerID,
+          call.callID,
+          { session_id: session.sessionId, session_file: session.sessionFile ?? "", response: "" },
+          call.traceID,
+        );
+      }
+      this.track(
+        turn.then(
+          (result) => this.deliverResult(target, { ok: true, ...result }, true),
+          (err: unknown) =>
+            this.deliverResult(
+              target,
+              { ok: false, session_id: session.sessionId, error: errorMessage(err) },
+              true,
+            ),
+        ),
+      );
+      return;
+    }
+
+    try {
+      const result = await turn;
+      await this.deliverResult(target, { ok: true, ...result }, false);
+      if (call.callID) {
+        await host.replyCompleted(call.callerID, call.callID, result, call.traceID);
+      }
+    } catch (err) {
+      await this.deliverResult(
+        target,
+        { ok: false, session_id: session.sessionId, error: errorMessage(err) },
+        false,
+      );
+      throw err;
+    }
+  }
+
+  private async handleSteer(
+    call: ToolCall,
+    host: IfaceToolHost,
+    evt: Event,
+  ): Promise<void> {
+    const session = this.requireSession();
+    const text = argStr(evt.payload, "text").trim();
+    if (!text) throw new Error("text is required");
+    const disposition = await session.steer(text);
+    if (call.callID) {
+      await host.replyCompleted(call.callerID, call.callID, { disposition }, call.traceID);
+    }
+  }
+
+  private async handleFollowUp(
+    call: ToolCall,
+    host: IfaceToolHost,
+    evt: Event,
+  ): Promise<void> {
+    const session = this.requireSession();
+    const text = argStr(evt.payload, "text").trim();
+    if (!text) throw new Error("text is required");
+    const disposition = await session.followUp(text);
+    if (call.callID) {
+      await host.replyCompleted(call.callerID, call.callID, { disposition }, call.traceID);
+    }
+  }
+
+  private async handleAbort(call: ToolCall, host: IfaceToolHost): Promise<void> {
+    const controller = this.turnControllers[0];
+    controller?.abort();
+    // If the targeted turn is the one running, ask Pi to stop it too. A turn
+    // that has not started yet sees the aborted signal when it does.
+    if (controller && controller === this.activeController && this.session) {
+      try {
+        await this.session.abort();
+      } catch (err) {
+        this.logger.warn(`[${NS}] abort failed:`, err);
+      }
+    }
+    if (call.callID) {
+      await host.replyCompleted(
+        call.callerID,
+        call.callID,
+        { aborted: Boolean(controller) },
+        call.traceID,
+      );
+    }
+  }
+
+  private async handleStatus(call: ToolCall, host: IfaceToolHost): Promise<void> {
+    if (!call.callID) return;
+    const session = this.session;
+    await host.replyCompleted(call.callerID, call.callID, {
+      has_session: Boolean(session),
+      session_id: session?.sessionId ?? "",
+      session_file: session?.sessionFile ?? "",
+      busy: this.active,
+      queued: this.queued,
+      streaming: session?.isStreaming ?? false,
+      model: session ? modelLabel(session) : modelLabelFromSpec(this.spec),
+      thinking_level: session?.thinkingLevel ?? this.spec.thinkingLevel ?? "",
+      messages: session?.messages.length ?? 0,
+      result_target: this.resultTarget,
+    }, call.traceID);
+  }
+
+  // ── Session lifecycle ──
+
+  private async openSession(overrides: PiSessionSpec, replace: boolean): Promise<PiSessionLike> {
+    if (this.session && !replace) return this.session;
+    if (replace && this.session) {
+      if (this.active || this.queued > 0) {
+        throw new Error(
+          "a turn is running; wait for it or abort it before replacing the session",
+        );
+      }
+      await this.closeSession();
+    }
+    const spec = mergeSpec(this.defaultSpec, overrides);
+    const result = await this.createSession(spec);
+    this.session = result.session;
+    this.spec = spec;
+    this.modelFallbackMessage = result.modelFallbackMessage ?? "";
+    this.unsubscribe = result.session.subscribe((evt) => this.queueEvent(evt));
+    return result.session;
+  }
+
+  private async closeSession(): Promise<void> {
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    const session = this.session;
+    this.session = undefined;
+    if (!session) return;
+    try {
+      await session.abort();
+    } catch {
+      // idle session: nothing to abort
+    }
+    session.dispose();
+    await this.eventChain.catch(() => {});
+  }
+
+  private requireSession(): PiSessionLike {
+    if (!this.session) {
+      throw new Error("no session yet; run pi.session.new, pi.session.resume or pi.prompt first");
+    }
+    return this.session;
+  }
+
+  private specFromArgs(args: Record<string, unknown>): PiSessionSpec {
+    const spec: PiSessionSpec = {};
+    const cwd = argStr(args, "cwd");
+    if (cwd) spec.cwd = cwd;
+    const provider = argStr(args, "provider");
+    if (provider) spec.provider = provider;
+    const model = argStr(args, "model");
+    if (model) spec.model = model;
+    const thinking = argStr(args, "thinking_level");
+    if (thinking) {
+      if (!THINKING_LEVELS.includes(thinking as PiThinkingLevel)) {
+        throw new Error(
+          `invalid thinking_level "${thinking}"; expected ${THINKING_LEVELS.join(" | ")}`,
+        );
+      }
+      spec.thinkingLevel = thinking as PiThinkingLevel;
+    }
+    const tools = argList(args["tools"]);
+    if (tools.length > 0) spec.tools = tools;
+    if (typeof args["persist"] === "boolean") spec.persist = args["persist"];
+    return spec;
+  }
+
+  private sessionInfo(session: PiSessionLike): Record<string, unknown> {
+    return {
+      session_id: session.sessionId,
+      session_file: session.sessionFile ?? "",
+      model: modelLabel(session),
+      thinking_level: session.thinkingLevel,
+      messages: session.messages.length,
+      ...(this.modelFallbackMessage ? { model_fallback: this.modelFallbackMessage } : {}),
+    };
+  }
+
+  // ── Turn execution ──
+
+  /** Enqueue one turn with its own abort handle (oldest first is abortable). */
+  private enqueueTurn<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    this.turnControllers.push(controller);
+    return this.enqueue(async () => {
+      try {
+        return await task(controller.signal);
+      } finally {
+        const i = this.turnControllers.indexOf(controller);
+        if (i >= 0) this.turnControllers.splice(i, 1);
+      }
+    });
+  }
+
+  /** Serialize prompt turns: Pi rejects overlapping prompts on one session. */
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    this.queued += 1;
+    const run = this.queue.then(task, task);
+    this.queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run.finally(() => {
+      this.queued -= 1;
+    });
+  }
+
+  // ── Events ──
+
+  private queueEvent(evt: PiEventLike): void {
+    const summary = summarizePiEvent(evt, this.streamText);
+    if (!summary) return;
+    this.eventChain = this.eventChain
+      .then(() => this.broadcast(PI_EVENT, summary))
+      .then(() => {
+        const forward = this.forward;
+        if (forward?.events && forward.target) {
+          return this.sendTo(forward.target, PI_EVENT, summary);
+        }
+        return undefined;
+      });
+  }
+
+  private async broadcast(type: string, payload: Record<string, unknown>): Promise<void> {
+    const h = this.h;
+    if (!h) return;
+    try {
+      await h.broadcast(createEvent(type, payload));
+    } catch (err) {
+      this.logger.warn(`[${NS}] broadcast ${type} failed:`, err);
+    }
+  }
+
+  /** Send one event to a specific worker (directed). */
+  private async sendTo(
+    target: string,
+    type: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    const h = this.h;
+    if (!h || !target) return;
+    try {
+      await h.send(createEvent(type, payload), target);
+    } catch (err) {
+      this.logger.warn(`[${NS}] send ${type} to ${target} failed:`, err);
+    }
+  }
+
+  /**
+   * Deliver a turn result: directed to the configured worker when there is
+   * one, otherwise broadcast only if the caller asked for it (a blocking
+   * prompt already receives the result as its reply).
+   */
+  private async deliverResult(
+    target: string,
+    payload: Record<string, unknown>,
+    broadcastFallback: boolean,
+  ): Promise<void> {
+    if (target) {
+      await this.sendTo(target, PI_RESULT, payload);
+      return;
+    }
+    if (broadcastFallback) await this.broadcast(PI_RESULT, payload);
+  }
+
+  // ── Internals ──
+
+  /**
+   * Wrap a handler: parse the envelope, catch failures, and always answer a
+   * request (a throwing handler would leave the caller waiting forever).
+   */
+  private serve(
+    host: IfaceToolHost,
+    evt: Event,
+    fn: (call: ToolCall) => Promise<void>,
+  ): void {
+    this.track(
+      (async () => {
+        const call = parseToolCall(evt);
+        try {
+          await fn(call);
+        } catch (err) {
+          this.logger.error(`[${NS}] ${evt.type} failed:`, err);
+          if (call.callID) {
+            await host
+              .replyFailed(call.callerID, call.callID, errorMessage(err), call.traceID)
+              .catch(() => {});
+          }
+        }
+      })(),
+    );
+  }
+
+  private track(promise: Promise<void>): void {
+    const wrapped = promise.catch((err: unknown) => {
+      this.logger.error(`[${NS}] background task failed:`, err);
+    });
+    this.work.add(wrapped);
+    void wrapped.finally(() => this.work.delete(wrapped));
+  }
+
+  private renderReadme(): string {
+    const session = this.session;
+    return [
+      `# pi — a Pi coding-agent worker`,
+      ``,
+      `Identity: \`${this.h?.id ?? "?"}\` (type \`${NS}\`)`,
+      `Working directory: \`${this.spec.cwd ?? process.cwd()}\``,
+      `Model: \`${session ? modelLabel(session) : modelLabelFromSpec(this.spec) || "Pi default"}\``,
+      `Result target: \`${this.resultTarget || "(none — results are only broadcast for wait=false turns)"}\``,
+      `Session: ${
+        session
+          ? `\`${session.sessionId}\` (${session.messages.length} message(s))${session.sessionFile ? ` at \`${session.sessionFile}\`` : ""}`
+          : "none yet"
+      }`,
+      ``,
+      `Tools:`,
+      `  \`${PI_SESSION_NEW}\`     start a session (cwd/model/thinking/tools/persist)`,
+      `  \`${PI_SESSION_RESUME}\`  open a session file, or continue the most recent`,
+      `  \`${PI_PROMPT}\`         send a prompt; wait=true (default) replies with the answer`,
+      `                       (per call: target=… overrides the result target, forward_events=true`,
+      `                       forwards every session event, not just the final result)`,
+      `  \`${PI_STEER}\`          steer the running turn`,
+      `  \`${PI_FOLLOW_UP}\`      queue a message for after the running turn`,
+      `  \`${PI_ABORT}\`          abort the running turn`,
+      `  \`${PI_STATUS}\`         session and turn state`,
+      ``,
+      `Every session event is broadcast as \`${PI_EVENT}\` (lifecycle, tools,`,
+      `compaction, retries; text deltas only when the worker is started with`,
+      `--stream-text). When a result target is configured, the final result is`,
+      `also sent there as a directed \`${PI_RESULT}\` event`,
+      `({ok, session_id, session_file, response, error?}).`,
+    ].join("\n");
+  }
+}
+
+// ── Default session factory ──
+
+/** Build a real in-process Pi session from the spec. */
+async function createDefaultSession(spec: PiSessionSpec): Promise<PiCreateResultLike> {
+  const modelRuntime = await ModelRuntime.create();
+  const cwd = spec.cwd ?? process.cwd();
+
+  let model;
+  if (spec.provider || spec.model) {
+    if (!spec.provider || !spec.model) {
+      throw new Error("provider and model must be given together");
+    }
+    model = modelRuntime.getModel(spec.provider, spec.model);
+    if (!model) throw new Error(`model not found: ${spec.provider}/${spec.model}`);
+  }
+
+  const sessionManager = spec.resumePath
+    ? SessionManager.open(spec.resumePath)
+    : spec.continueRecent
+      ? SessionManager.continueRecent(cwd, spec.sessionDir)
+      : spec.persist === false
+        ? SessionManager.inMemory(cwd)
+        : SessionManager.create(cwd, spec.sessionDir);
+
+  const { session, modelFallbackMessage } = await createAgentSession({
+    cwd,
+    ...(spec.agentDir ? { agentDir: spec.agentDir } : {}),
+    ...(model ? { model } : {}),
+    modelRuntime,
+    ...(spec.thinkingLevel ? { thinkingLevel: spec.thinkingLevel } : {}),
+    ...(spec.tools?.length ? { tools: spec.tools } : {}),
+    sessionManager,
+  });
+
+  return {
+    session,
+    ...(modelFallbackMessage ? { modelFallbackMessage } : {}),
+  };
+}
+
+// ── Schema helpers ──
+
+function sessionSchema() {
+  return s.object({
+    session_id: s.string("Pi session id"),
+    session_file: s.string("Session file, empty when not persisted"),
+    model: s.string("provider/model, empty when unset"),
+    thinking_level: s.string("Thinking level"),
+    messages: s.integer("Messages in the session transcript"),
+    model_fallback: s.optional(
+      s.string("Warning when Pi restored the session with a different model"),
+    ),
+  });
+}
+
+// ── Small helpers ──
+
+const THINKING_LEVELS: readonly PiThinkingLevel[] = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+function argStr(args: Record<string, unknown>, key: string): string {
+  const v = args[key];
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function argList(v: unknown): string[] {
+  if (typeof v === "string") {
+    return v
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+  }
+  if (Array.isArray(v)) {
+    return v.filter((x): x is string => typeof x === "string" && x.trim() !== "");
+  }
+  return [];
+}
+
+function mergeSpec(base: PiSessionSpec, over: PiSessionSpec): PiSessionSpec {
+  const merged: PiSessionSpec = { ...base };
+  for (const [key, value] of Object.entries(over)) {
+    if (value !== undefined) {
+      (merged as Record<string, unknown>)[key] = value;
+    }
+  }
+  return merged;
+}
+
+function modelLabel(session: PiSessionLike): string {
+  const model = session.model;
+  return model ? `${model.provider}/${model.id}` : "";
+}
+
+function modelLabelFromSpec(spec: PiSessionSpec): string {
+  return spec.provider && spec.model ? `${spec.provider}/${spec.model}` : "";
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function truncate(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}… (${text.length - max} chars truncated)`;
+}
+
+/** Extract plain text from a Pi message's content blocks. */
+function messageText(message: unknown): string {
+  const msg = message as { content?: unknown } | null;
+  const content = msg?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((c): c is { type: string; text: string } =>
+        Boolean(c) && typeof c === "object" && (c as { type?: unknown }).type === "text",
+      )
+      .map((c) => c.text)
+      .join("");
+  }
+  return "";
+}
+
+/**
+ * Compact a Pi event to a bus-safe payload. Returns null for events that are
+ * pure noise on the bus (token deltas unless streaming was requested).
+ */
+function summarizePiEvent(
+  evt: PiEventLike,
+  streamText: boolean,
+): Record<string, unknown> | null {
+  const out: Record<string, unknown> = { type: evt.type };
+  switch (evt.type) {
+    case "agent_start":
+    case "turn_start":
+      return out;
+    case "agent_end":
+      out["will_retry"] = evt["willRetry"] ?? false;
+      return out;
+    case "agent_settled":
+      out["aborted"] = evt["aborted"] ?? false;
+      return out;
+    case "turn_end":
+      return out;
+    case "message_start":
+    case "message_end": {
+      const msg = evt["message"] as { role?: string; type?: string } | undefined;
+      out["role"] = msg?.role ?? msg?.type ?? "unknown";
+      if (evt.type === "message_end" && msg?.role === "assistant") {
+        out["text"] = truncate(messageText(evt["message"]), 8000);
+      }
+      return out;
+    }
+    case "message_update": {
+      const update = evt["assistantMessageEvent"] as
+        | { type?: string; delta?: string }
+        | undefined;
+      if (!streamText || update?.type !== "text_delta") return null;
+      out["delta"] = truncate(String(update.delta ?? ""), 2000);
+      return out;
+    }
+    case "tool_execution_start":
+      out["tool"] = evt["toolName"];
+      out["tool_call_id"] = evt["toolCallId"];
+      return out;
+    case "tool_execution_update":
+      out["tool"] = evt["toolName"];
+      return out;
+    case "tool_execution_end":
+      out["tool"] = evt["toolName"];
+      out["is_error"] = evt["isError"];
+      out["duration_ms"] = evt["durationMs"];
+      return out;
+    case "compaction_start":
+      out["reason"] = evt["reason"];
+      return out;
+    case "compaction_end":
+      out["reason"] = evt["reason"];
+      out["aborted"] = evt["aborted"];
+      out["will_retry"] = evt["willRetry"];
+      return out;
+    case "auto_retry_start":
+      out["attempt"] = evt["attempt"];
+      out["max_attempts"] = evt["maxAttempts"];
+      out["error"] = evt["errorMessage"];
+      return out;
+    case "auto_retry_end":
+      out["success"] = evt["success"];
+      out["attempt"] = evt["attempt"];
+      return out;
+    case "queue_update":
+      out["steering"] = evt["steering"];
+      out["follow_up"] = evt["followUp"];
+      return out;
+    case "session_info_changed":
+      out["name"] = evt["name"];
+      return out;
+    case "thinking_level_changed":
+      out["level"] = evt["level"];
+      return out;
+    default:
+      return out;
+  }
+}
