@@ -132,8 +132,8 @@ export interface CodexBackendOptions {
   createClient?: (opts: CodexBackendOptions) => CodexClientLike;
   /**
    * Worker id that receives turn results as directed `codex.result` events.
-   * Empty means results are only broadcast (and only for `wait: false` turns).
-   * A `codex.prompt` call may override it with `target`.
+   * Empty means results are broadcast. A `codex.prompt` call may override it
+   * with `target`.
    */
   resultTarget?: string;
   /**
@@ -325,12 +325,9 @@ export class CodexBackend {
       {
         event: CODEX_PROMPT,
         description:
-          "Send a prompt to the active Codex thread and run one turn. Creates a thread if none exists. By default waits for the turn and replies with the final agent message; with wait=false it replies immediately and delivers the result as codex.event.",
+          "Send a prompt to the active Codex thread and run one turn. Creates a thread if none exists. Replies immediately once the prompt is accepted; the outcome is delivered as a codex.result event (directed to the result target, or broadcast).",
         parameters: s.object({
           text: s.string("The prompt / user message"),
-          wait: s.optional(
-            s.boolean("Wait for the turn to finish (default true)"),
-          ),
           target: s.optional(
             s.string(
               "Worker id that receives the turn result as a directed codex.result event (overrides the configured target)",
@@ -343,10 +340,9 @@ export class CodexBackend {
           ),
         }),
         response: s.object({
-          thread_id: s.string("Codex thread id"),
-          final_response: s.string("Last agent message of the turn (empty when wait=false)"),
-          items: s.array(s.any("Completed thread items, summarized")),
-          usage: s.optional(s.any("Token usage reported by Codex")),
+          accepted: s.boolean("Whether the prompt entered the thread queue"),
+          thread_id: s.string("Codex thread id (empty until the first turn starts)"),
+          result_event: s.string("Event type that carries the outcome (codex.result)"),
         }),
       },
       (evt) => this.serve(host, evt, (call) => this.handlePrompt(call, host, evt)),
@@ -442,60 +438,51 @@ export class CodexBackend {
       }
       return;
     }
-    const wait = evt.payload["wait"] !== false;
     const target = argStr(evt.payload, "target") || this.resultTarget;
     const forwardEvents =
       typeof evt.payload["forward_events"] === "boolean"
         ? evt.payload["forward_events"]
         : this.forwardEvents;
     const session = this.ensureSession();
+    const requestID = call.callID;
+    const traceID = call.traceID;
     const turn = this.enqueueTurn((signal) =>
       this.runTurn(session, text, signal, { target, forwardEvents }),
     );
 
-    if (!wait) {
-      if (call.callID) {
-        await host.replyCompleted(
-          call.callerID,
-          call.callID,
-          {
+    // The prompt is always asynchronous: accept it now, deliver the outcome as
+    // a codex.result event (directed to the result target, or broadcast).
+    if (call.callID) {
+      await host.replyCompleted(
+        call.callerID,
+        call.callID,
+        {
+          accepted: true,
+          thread_id: session.threadId ?? "",
+          result_event: CODEX_RESULT,
+        },
+        call.traceID,
+      );
+    }
+    this.track(
+      turn.then(
+        (result) =>
+          this.deliverResult(target, {
+            ok: true,
+            request_id: requestID,
+            trace_id: traceID,
+            ...result,
+          }),
+        (err: unknown) =>
+          this.deliverResult(target, {
+            ok: false,
+            request_id: requestID,
+            trace_id: traceID,
             thread_id: session.threadId ?? "",
-            final_response: "",
-            items: [],
-          },
-          call.traceID,
-        );
-      }
-      // Deliver the outcome later over the event stream: the request is
-      // already answered, so there is nothing left to correlate it with.
-      this.track(
-        turn.then(
-          (result) => this.deliverResult(target, { ok: true, ...result }, true),
-          (err: unknown) =>
-            this.deliverResult(
-              target,
-              { ok: false, thread_id: session.threadId ?? "", error: errorMessage(err) },
-              true,
-            ),
-        ),
-      );
-      return;
-    }
-
-    try {
-      const result = await turn;
-      await this.deliverResult(target, { ok: true, ...result }, false);
-      if (call.callID) {
-        await host.replyCompleted(call.callerID, call.callID, result, call.traceID);
-      }
-    } catch (err) {
-      await this.deliverResult(
-        target,
-        { ok: false, thread_id: session.threadId ?? "", error: errorMessage(err) },
-        false,
-      );
-      throw err;
-    }
+            error: errorMessage(err),
+          }),
+      ),
+    );
   }
 
   private async handleStatus(call: ToolCall, host: ToolHost): Promise<void> {
@@ -736,19 +723,17 @@ export class CodexBackend {
 
   /**
    * Deliver a turn result: directed to the configured worker when there is
-   * one, otherwise broadcast only if the caller asked for it (a blocking
-   * prompt already receives the result as its reply).
+   * one, otherwise broadcast so any subscriber can see it.
    */
   private async deliverResult(
     target: string,
     payload: Record<string, unknown>,
-    broadcastFallback: boolean,
   ): Promise<void> {
     if (target) {
       await this.sendTo(target, CODEX_RESULT, payload);
       return;
     }
-    if (broadcastFallback) await this.broadcast(CODEX_RESULT, payload);
+    await this.broadcast(CODEX_RESULT, payload);
   }
 
   private renderReadme(): string {
@@ -765,9 +750,9 @@ export class CodexBackend {
       `Tools:`,
       `  \`${CODEX_SESSION_NEW}\`     start a thread (optional cwd/model/sandbox/approval)`,
       `  \`${CODEX_SESSION_RESUME}\`  resume a persisted thread by thread_id`,
-      `  \`${CODEX_PROMPT}\`          send a prompt; wait=true (default) replies with the final answer`,
-      `                          (per call: target=… overrides the result target, forward_events=true`,
-      `                          forwards every streamed event, not just the final result)`,
+      `  \`${CODEX_PROMPT}\`          send a prompt; replies as soon as it is accepted`,
+      `                          (the outcome arrives as \`${CODEX_RESULT}\`; per call: target=… overrides`,
+      `                          the result target, forward_events=true forwards every event)`,
       `  \`${CODEX_STATUS}\`          session and turn state`,
       `  \`${CODEX_ABORT}\`           abort the running turn`,
       ``,

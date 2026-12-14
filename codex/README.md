@@ -42,18 +42,19 @@ transcript of its own.
 |---|---|---|
 | `codex.session.new` | `{ cwd?, model?, sandbox_mode?, approval_policy?, skip_git_check?, additional_directories? }` | `{ thread_id, has_session, working_directory, model }` |
 | `codex.session.resume` | same + `thread_id` (required) | same |
-| `codex.prompt` | `{ text, wait?, target?, forward_events? }` | `{ thread_id, final_response, items, usage? }` |
+| `codex.prompt` | `{ text, target?, forward_events? }` | `{ accepted, thread_id, result_event }` |
 | `codex.status` | `{}` | `{ has_session, thread_id, turns, busy, queued, working_directory, model }` |
 | `codex.abort` | `{}` | `{ aborted }` |
 | `worker.readme` | `{}` | text: live usage guide |
 
 Notes:
 
-- `codex.prompt` creates a thread on first use. Turns on one thread are
-  **serialized**: a prompt sent while another turn runs waits its turn.
-- `wait: false` answers immediately (`thread_id` may still be empty) and
-  delivers the result later as a `codex.event` with `type: "turn.result"` (or
-  `"error"`).
+- `codex.prompt` creates a thread on first use. It **always answers
+  immediately** once the prompt is accepted; the turn's outcome arrives later as
+  a `codex.result` event (`{ok, request_id, trace_id, thread_id, final_response,
+  items, usage?, error?}`), directed to the result target or broadcast. Turns on
+  one thread are **serialized**: a prompt sent while another turn runs waits its
+  turn.
 - `codex.abort` aborts the oldest unfinished turn (the running one, or the next
   queued one).
 - `target` overrides the configured result target for one prompt;
@@ -76,10 +77,11 @@ Notes:
 
 Payloads are bounded: long agent text and command output are truncated.
 
-`codex.result` is the final turn outcome (`{ok, thread_id, final_response, items, usage?, error?}`).
+`codex.result` is the final turn outcome
+(`{ok, request_id, trace_id, thread_id, final_response, items, usage?, error?}`).
 It is **sent directed** to the configured target worker (`--result-target`), or
-broadcast when no target is configured and the prompt used `wait: false`. A
-typical wiring is a reason worker that reacts to the coding result:
+broadcast when no target is configured. A typical wiring is a reason worker that
+reacts to the coding result:
 
 ```sh
 niq-codex --result-target reason.0

@@ -204,7 +204,7 @@ describe("CodexWorker", () => {
     });
   });
 
-  it("runs a prompt, broadcasts turn events, and replies with the final answer", async () => {
+  it("accepts a prompt immediately, broadcasts turn events, and delivers the answer", async () => {
     const thread = new FakeThread([
       [
         { type: "turn.started" },
@@ -239,11 +239,18 @@ describe("CodexWorker", () => {
 
     expect(thread.prompts).toEqual(["list files"]);
     const reply = published(publishes, "send")[0];
-    expect(reply.payload).toMatchObject({
+    expect(reply.type).toBe("request.completed");
+    expect(reply.payload).toMatchObject({ accepted: true, result_event: CODEX_RESULT });
+
+    const results = published(publishes, "broadcast").filter((e) => e.type === CODEX_RESULT);
+    expect(results).toHaveLength(1);
+    expect(results[0].payload).toMatchObject({
+      ok: true,
+      request_id: "req-1",
       thread_id: "thread-42",
       final_response: "all done",
     });
-    expect((reply.payload["items"] as unknown[]).length).toBe(2);
+    expect((results[0].payload["items"] as unknown[]).length).toBe(2);
 
     const events = published(publishes, "broadcast").filter((e) => e.type === CODEX_EVENT);
     expect(events.map((e) => e.payload["type"])).toEqual([
@@ -297,11 +304,14 @@ describe("CodexWorker", () => {
     await run(makeWorker(fetchImpl, { client }));
 
     const replies = published(publishes, "send");
-    // The prompt failed with the abort, and abort itself was acknowledged.
-    expect(replies.find((r) => r.request_id === "req-1")?.type).toBe("request.failed");
+    // The prompt is accepted first; the abort later fails its turn.
+    expect(replies.find((r) => r.request_id === "req-1")?.type).toBe("request.completed");
     const abortReply = replies.find((r) => r.request_id === "req-2");
     expect(abortReply?.type).toBe("request.completed");
     expect(abortReply?.payload).toEqual({ aborted: true });
+
+    const result = published(publishes, "broadcast").find((e) => e.type === CODEX_RESULT);
+    expect(result?.payload).toMatchObject({ ok: false, request_id: "req-1" });
   });
 
   it("does not reply to a notification", async () => {
@@ -315,7 +325,7 @@ describe("CodexWorker", () => {
     expect(published(publishes, "send")).toHaveLength(0);
   });
 
-  it("answers with wait=false immediately and delivers the result as an event", async () => {
+  it("delivers the result as a broadcast event when no target is configured", async () => {
     const thread = new FakeThread([
       [
         { type: "thread.started", thread_id: "thread-9" },
@@ -325,14 +335,14 @@ describe("CodexWorker", () => {
     ]);
     const client = new FakeCodex([thread]);
     const { fetchImpl, publishes } = fakeBus([
-      { type: CODEX_PROMPT, payload: { text: "go", wait: false }, requestId: "req-1" },
+      { type: CODEX_PROMPT, payload: { text: "go" }, requestId: "req-1" },
     ]);
 
     await run(makeWorker(fetchImpl, { client }));
 
     const reply = published(publishes, "send")[0];
     expect(reply.type).toBe("request.completed");
-    expect(reply.payload).toMatchObject({ thread_id: "", final_response: "" });
+    expect(reply.payload).toMatchObject({ accepted: true, thread_id: "" });
 
     const results = published(publishes, "broadcast").filter(
       (e) => e.type === CODEX_RESULT,
@@ -353,7 +363,7 @@ describe("CodexWorker", () => {
     const { fetchImpl, publishes } = fakeBus([
       {
         type: CODEX_PROMPT,
-        payload: { text: "go", wait: false, forward_events: true },
+        payload: { text: "go", forward_events: true },
         requestId: "req-1",
       },
     ]);
