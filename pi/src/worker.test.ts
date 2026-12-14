@@ -105,13 +105,16 @@ class FakeSession implements PiSessionLike {
   readonly prompts: string[] = [];
   readonly steers: string[] = [];
   readonly followUps: string[] = [];
+  /** Everything ever steered/queued, even if the live queue was later cleared. */
+  readonly steerHistory: string[] = [];
+  readonly followUpHistory: string[] = [];
   aborts = 0;
   private lastText = "";
   private listeners = new Set<(event: PiEventLike) => void>();
-  private readonly turns: Array<"normal" | "hang">;
+  private readonly turns: Array<"normal" | "hang" | "error">;
   private abortResolvers: Array<() => void> = [];
 
-  constructor(turns: Array<"normal" | "hang"> = []) {
+  constructor(turns: Array<"normal" | "hang" | "error"> = []) {
     this.turns = [...turns];
   }
 
@@ -131,6 +134,20 @@ class FakeSession implements PiSessionLike {
       await new Promise<void>((resolve) => this.abortResolvers.push(resolve));
       throw new Error("aborted");
     }
+    if (turn === "error") {
+      // What Pi does on a provider failure: prompt() resolves, the transcript
+      // carries an assistant message with stopReason "error".
+      this.messages.push({
+        role: "assistant",
+        content: [],
+        stopReason: "error",
+        errorMessage: "429: free usage limit reached",
+      });
+      this.emit({ type: "agent_end", messages: [] });
+      this.emit({ type: "agent_settled", aborted: false });
+      this.isStreaming = false;
+      return;
+    }
     this.emit({ type: "agent_end", messages: [] });
     this.emit({ type: "agent_settled", aborted: false });
     this.lastText = `answer: ${text}`;
@@ -140,17 +157,25 @@ class FakeSession implements PiSessionLike {
 
   async steer(text: string): Promise<"queued" | "handled"> {
     this.steers.push(text);
+    this.steerHistory.push(text);
     return "queued";
   }
 
   async followUp(text: string): Promise<"queued" | "handled"> {
     this.followUps.push(text);
+    this.followUpHistory.push(text);
     return "queued";
   }
 
   async abort(): Promise<void> {
     this.aborts += 1;
     for (const resolve of this.abortResolvers.splice(0)) resolve();
+  }
+
+  clearQueue(): { steering: string[]; followUp: string[] } {
+    const steering = this.steers.splice(0);
+    const followUp = this.followUps.splice(0);
+    return { steering, followUp };
   }
 
   subscribe(listener: (event: PiEventLike) => void): () => void {
@@ -228,7 +253,7 @@ describe("PiWorker", () => {
     });
   });
 
-  it("runs a prompt, broadcasts lifecycle events, and replies with the answer", async () => {
+  it("accepts a prompt immediately, then delivers the answer as a result event", async () => {
     const session = new FakeSession();
     const { factory } = fakeFactory([session]);
     const { fetchImpl, publishes } = fakeBus([
@@ -239,7 +264,20 @@ describe("PiWorker", () => {
 
     expect(session.prompts).toEqual(["hello"]);
     const reply = published(publishes, "send")[0];
-    expect(reply.payload).toMatchObject({ session_id: "sess-1", response: "answer: hello" });
+    expect(reply.type).toBe("request.completed");
+    expect(reply.payload).toMatchObject({
+      accepted: true,
+      session_id: "sess-1",
+      result_event: PI_RESULT,
+    });
+
+    const results = published(publishes, "broadcast").filter((e) => e.type === PI_RESULT);
+    expect(results).toHaveLength(1);
+    expect(results[0].payload).toMatchObject({
+      ok: true,
+      request_id: "req-1",
+      response: "answer: hello",
+    });
 
     const events = published(publishes, "broadcast").filter((e) => e.type === PI_EVENT);
     expect(events.map((e) => e.payload["type"])).toEqual([
@@ -249,6 +287,22 @@ describe("PiWorker", () => {
       "agent_end",
       "agent_settled",
     ]);
+  });
+
+  it("reports a provider failure in the transcript in the result event", async () => {
+    const { factory } = fakeFactory([new FakeSession(["error"])]);
+    const { fetchImpl, publishes } = fakeBus([
+      { type: PI_PROMPT, payload: { text: "hello" }, requestId: "req-1" },
+    ]);
+
+    await run(makeWorker(fetchImpl, { createSession: factory }));
+
+    // The prompt was accepted…
+    expect(published(publishes, "send")[0].type).toBe("request.completed");
+    // …and the failure arrives as the result.
+    const result = published(publishes, "broadcast").find((e) => e.type === PI_RESULT);
+    expect(result?.payload).toMatchObject({ ok: false, request_id: "req-1" });
+    expect(String(result?.payload["error"])).toContain("429");
   });
 
   it("broadcasts text deltas only when streamText is enabled", async () => {
@@ -299,8 +353,8 @@ describe("PiWorker", () => {
 
     await run(makeWorker(fetchImpl, { createSession: factory }));
 
-    expect(session.steers).toEqual(["focus on tests"]);
-    expect(session.followUps).toEqual(["then commit"]);
+    expect(session.steerHistory).toEqual(["focus on tests"]);
+    expect(session.followUpHistory).toEqual(["then commit"]);
     const replies = published(publishes, "send");
     expect(replies.find((r) => r.request_id === "req-1")?.payload).toEqual({ disposition: "queued" });
     expect(replies.find((r) => r.request_id === "req-2")?.payload).toEqual({ disposition: "queued" });
@@ -311,16 +365,21 @@ describe("PiWorker", () => {
     const { factory } = fakeFactory([session]);
     const { fetchImpl, publishes } = fakeBus([
       { type: PI_PROMPT, payload: { text: "long task" }, requestId: "req-1" },
-      { type: PI_ABORT, requestId: "req-2" },
+      { type: PI_STEER, payload: { text: "queued steer" }, requestId: "req-2" },
+      { type: PI_ABORT, requestId: "req-3" },
     ]);
 
     await run(makeWorker(fetchImpl, { createSession: factory }));
 
     const replies = published(publishes, "send");
-    expect(replies.find((r) => r.request_id === "req-1")?.type).toBe("request.failed");
-    const abortReply = replies.find((r) => r.request_id === "req-2");
+    // The prompt is accepted first; the abort later fails its turn.
+    expect(replies.find((r) => r.request_id === "req-1")?.type).toBe("request.completed");
+    const abortReply = replies.find((r) => r.request_id === "req-3");
     expect(abortReply?.type).toBe("request.completed");
     expect(abortReply?.payload).toEqual({ aborted: true });
+    // Abort drops what was queued into the run, so it cannot leak into the next
+    // prompt.
+    expect(session.steers).toEqual([]);
   });
 
   it("reports status", async () => {
@@ -349,31 +408,12 @@ describe("PiWorker", () => {
     expect(published(publishes, "send")).toHaveLength(0);
   });
 
-  it("answers with wait=false immediately and delivers the result as an event", async () => {
-    const { factory } = fakeFactory([new FakeSession()]);
-    const { fetchImpl, publishes } = fakeBus([
-      { type: PI_PROMPT, payload: { text: "go", wait: false }, requestId: "req-1" },
-    ]);
-
-    await run(makeWorker(fetchImpl, { createSession: factory }));
-
-    const reply = published(publishes, "send")[0];
-    expect(reply.type).toBe("request.completed");
-    expect(reply.payload).toMatchObject({ session_id: "sess-1", response: "" });
-
-    const results = published(publishes, "broadcast").filter(
-      (e) => e.type === PI_RESULT,
-    );
-    expect(results).toHaveLength(1);
-    expect(results[0].payload).toMatchObject({ ok: true, response: "answer: go" });
-  });
-
   it("sends the turn result to the configured target worker", async () => {
     const { factory } = fakeFactory([new FakeSession()]);
     const { fetchImpl, publishes } = fakeBus([
       {
         type: PI_PROMPT,
-        payload: { text: "go", wait: false, forward_events: true },
+        payload: { text: "go", forward_events: true },
         requestId: "req-1",
       },
     ]);

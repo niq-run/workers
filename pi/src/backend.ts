@@ -81,6 +81,8 @@ export interface PiSessionLike {
   prompt(text: string, options?: { streamingBehavior?: "steer" | "followUp" }): Promise<void>;
   steer(text: string): Promise<"queued" | "handled">;
   followUp(text: string): Promise<"queued" | "handled">;
+  /** Drop queued steering/follow-up messages (what abort should not leave behind). */
+  clearQueue(): { steering: string[]; followUp: string[] };
   abort(): Promise<void>;
   subscribe(listener: (event: PiEventLike) => void): () => void;
   dispose(): void;
@@ -153,8 +155,8 @@ export interface PiBackendOptions {
   createSession?: PiSessionFactory;
   /**
    * Worker id that receives turn results as directed `pi.result` events.
-   * Empty means results are only broadcast (and only for `wait: false` turns).
-   * A `pi.prompt` call may override it with `target`.
+   * Empty means results are broadcast. A `pi.prompt` call may override it with
+   * `target`.
    */
   resultTarget?: string;
   /**
@@ -252,6 +254,11 @@ export class PiBackend {
       } catch {
         // an already-idle session may reject; nothing to do
       }
+      try {
+        this.session.clearQueue();
+      } catch {
+        // nothing queued / already disposed
+      }
     }
     await this.queue.catch(() => {});
     while (this.work.size > 0) {
@@ -317,10 +324,9 @@ export class PiBackend {
       {
         event: PI_PROMPT,
         description:
-          "Send a prompt to the active Pi session and run one turn. Creates a session if none exists. By default waits for the turn and replies with the last assistant text; with wait=false it replies immediately and delivers the result as pi.event.",
+          "Send a prompt to the active Pi session and run one turn. Creates a session if none exists. Replies immediately once the prompt is accepted; the outcome is delivered as a pi.result event (directed to the result target, or broadcast).",
         parameters: s.object({
           text: s.string("The prompt / user message"),
-          wait: s.optional(s.boolean("Wait for the turn to finish (default true)")),
           target: s.optional(
             s.string(
               "Worker id that receives the turn result as a directed pi.result event (overrides the configured target)",
@@ -333,9 +339,10 @@ export class PiBackend {
           ),
         }),
         response: s.object({
+          accepted: s.boolean("Whether the prompt entered the session queue"),
           session_id: s.string("Pi session id"),
           session_file: s.string("Session file, empty when not persisted"),
-          response: s.string("Last assistant text (empty when wait=false)"),
+          result_event: s.string("Event type that carries the outcome (pi.result)"),
         }),
       },
       (evt) => this.serve(host, evt, (call) => this.handlePrompt(call, host, evt)),
@@ -447,13 +454,14 @@ export class PiBackend {
       }
       return;
     }
-    const wait = evt.payload["wait"] !== false;
     const target = argStr(evt.payload, "target") || this.resultTarget;
     const forwardEvents =
       typeof evt.payload["forward_events"] === "boolean"
         ? evt.payload["forward_events"]
         : this.forwardEvents;
     const session = await this.openSession({}, false);
+    const requestID = call.callID;
+    const traceID = call.traceID;
 
     const turn = this.enqueueTurn(async (signal) => {
       if (signal.aborted) throw new Error("turn aborted before it started");
@@ -463,6 +471,11 @@ export class PiBackend {
       try {
         await session.prompt(text);
         await this.eventChain;
+        // Pi does not reject prompt() for a provider failure: it records the
+        // failure in the transcript. Reporting that as an empty answer would
+        // look like success, so surface it as the turn's error.
+        const failure = lastAssistantFailure(session.messages);
+        if (failure) throw new Error(failure);
         return {
           session_id: session.sessionId,
           session_file: session.sessionFile ?? "",
@@ -475,43 +488,40 @@ export class PiBackend {
       }
     });
 
-    if (!wait) {
-      if (call.callID) {
-        await host.replyCompleted(
-          call.callerID,
-          call.callID,
-          { session_id: session.sessionId, session_file: session.sessionFile ?? "", response: "" },
-          call.traceID,
-        );
-      }
-      this.track(
-        turn.then(
-          (result) => this.deliverResult(target, { ok: true, ...result }, true),
-          (err: unknown) =>
-            this.deliverResult(
-              target,
-              { ok: false, session_id: session.sessionId, error: errorMessage(err) },
-              true,
-            ),
-        ),
+    // The prompt is always asynchronous: accept it now, deliver the outcome as
+    // a pi.result event (directed to the result target, or broadcast).
+    if (call.callID) {
+      await host.replyCompleted(
+        call.callerID,
+        call.callID,
+        {
+          accepted: true,
+          session_id: session.sessionId,
+          session_file: session.sessionFile ?? "",
+          result_event: PI_RESULT,
+        },
+        call.traceID,
       );
-      return;
     }
-
-    try {
-      const result = await turn;
-      await this.deliverResult(target, { ok: true, ...result }, false);
-      if (call.callID) {
-        await host.replyCompleted(call.callerID, call.callID, result, call.traceID);
-      }
-    } catch (err) {
-      await this.deliverResult(
-        target,
-        { ok: false, session_id: session.sessionId, error: errorMessage(err) },
-        false,
-      );
-      throw err;
-    }
+    this.track(
+      turn.then(
+        (result) =>
+          this.deliverResult(target, {
+            ok: true,
+            request_id: requestID,
+            trace_id: traceID,
+            ...result,
+          }),
+        (err: unknown) =>
+          this.deliverResult(target, {
+            ok: false,
+            request_id: requestID,
+            trace_id: traceID,
+            session_id: session.sessionId,
+            error: errorMessage(err),
+          }),
+      ),
+    );
   }
 
   private async handleSteer(
@@ -552,6 +562,13 @@ export class PiBackend {
         await this.session.abort();
       } catch (err) {
         this.logger.warn(`[${NS}] abort failed:`, err);
+      }
+      // An abort does not discard messages already queued into the run; they
+      // would leak into the next prompt. Aborting means dropping them.
+      try {
+        this.session.clearQueue();
+      } catch (err) {
+        this.logger.warn(`[${NS}] clear queue failed:`, err);
       }
     }
     if (call.callID) {
@@ -730,19 +747,17 @@ export class PiBackend {
 
   /**
    * Deliver a turn result: directed to the configured worker when there is
-   * one, otherwise broadcast only if the caller asked for it (a blocking
-   * prompt already receives the result as its reply).
+   * one, otherwise broadcast so any subscriber can see it.
    */
   private async deliverResult(
     target: string,
     payload: Record<string, unknown>,
-    broadcastFallback: boolean,
   ): Promise<void> {
     if (target) {
       await this.sendTo(target, PI_RESULT, payload);
       return;
     }
-    if (broadcastFallback) await this.broadcast(PI_RESULT, payload);
+    await this.broadcast(PI_RESULT, payload);
   }
 
   // ── Internals ──
@@ -789,7 +804,7 @@ export class PiBackend {
       `Identity: \`${this.h?.id ?? "?"}\` (type \`${NS}\`)`,
       `Working directory: \`${this.spec.cwd ?? process.cwd()}\``,
       `Model: \`${session ? modelLabel(session) : modelLabelFromSpec(this.spec) || "Pi default"}\``,
-      `Result target: \`${this.resultTarget || "(none — results are only broadcast for wait=false turns)"}\``,
+      `Result target: \`${this.resultTarget || "(none — results are broadcast)"}\``,
       `Session: ${
         session
           ? `\`${session.sessionId}\` (${session.messages.length} message(s))${session.sessionFile ? ` at \`${session.sessionFile}\`` : ""}`
@@ -799,9 +814,9 @@ export class PiBackend {
       `Tools:`,
       `  \`${PI_SESSION_NEW}\`     start a session (cwd/model/thinking/tools/persist)`,
       `  \`${PI_SESSION_RESUME}\`  open a session file, or continue the most recent`,
-      `  \`${PI_PROMPT}\`         send a prompt; wait=true (default) replies with the answer`,
-      `                       (per call: target=… overrides the result target, forward_events=true`,
-      `                       forwards every session event, not just the final result)`,
+      `  \`${PI_PROMPT}\`         send a prompt; replies as soon as it is accepted`,
+      `                       (the outcome arrives as \`${PI_RESULT}\`; per call: target=… overrides`,
+      `                       the result target, forward_events=true forwards every event)`,
       `  \`${PI_STEER}\`          steer the running turn`,
       `  \`${PI_FOLLOW_UP}\`      queue a message for after the running turn`,
       `  \`${PI_ABORT}\`          abort the running turn`,
@@ -922,6 +937,28 @@ function modelLabelFromSpec(spec: PiSessionSpec): string {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * The failure a finished turn left in the transcript, or "".
+ *
+ * Pi records a provider error as an assistant message with stopReason "error"
+ * (or "aborted") and an errorMessage; prompt() still resolves. Reading the last
+ * assistant message is what distinguishes a real answer from a failed one.
+ */
+function lastAssistantFailure(messages: readonly unknown[]): string {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i] as
+      | { role?: string; stopReason?: string; errorMessage?: string }
+      | null
+      | undefined;
+    if (!msg || typeof msg !== "object" || msg.role !== "assistant") continue;
+    if (msg.errorMessage) return msg.errorMessage;
+    if (msg.stopReason === "error") return "Pi turn failed: the model returned an error";
+    if (msg.stopReason === "aborted") return "Pi turn aborted";
+    return "";
+  }
+  return "";
 }
 
 function truncate(text: string, max: number): string {

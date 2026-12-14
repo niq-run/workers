@@ -43,7 +43,7 @@ worker keeps no transcript of its own.
 |---|---|---|
 | `pi.session.new` | `{ cwd?, provider?, model?, thinking_level?, tools?, persist? }` | `{ session_id, session_file, model, thinking_level, messages, model_fallback? }` |
 | `pi.session.resume` | `{ path?, cwd?, continue_recent? }` | same |
-| `pi.prompt` | `{ text, wait?, target?, forward_events? }` | `{ session_id, session_file, response }` |
+| `pi.prompt` | `{ text, target?, forward_events? }` | `{ accepted, session_id, session_file, result_event }` |
 | `pi.steer` | `{ text }` | `{ disposition: "queued" \| "handled" }` |
 | `pi.follow-up` | `{ text }` | same |
 | `pi.abort` | `{}` | `{ aborted }` |
@@ -52,12 +52,13 @@ worker keeps no transcript of its own.
 
 Notes:
 
-- `pi.prompt` creates a session on first use. Prompts are **serialized**: a
+- `pi.prompt` creates a session on first use. It **always answers immediately**
+  once the prompt is accepted; the turn's outcome arrives later as a `pi.result`
+  event (`{ok, request_id, trace_id, session_id, session_file, response?, error?}`),
+  directed to the result target or broadcast. Prompts are **serialized**: a
   prompt sent while another turn runs waits its turn.
 - `pi.steer` / `pi.follow-up` reach *into* the running turn (steer) or queue
   after it (follow-up) without waiting in the prompt queue.
-- `wait: false` answers immediately and delivers the result later as a
-  `pi.event` with `type: "turn.result"` (or `"error"`).
 - `pi.abort` aborts the oldest unfinished turn (the running one, or the next
   queued one).
 - `pi.session.resume` needs `path` (a session file) or `continue_recent: true`.
@@ -84,10 +85,10 @@ Token deltas are **not** broadcast by default (they are noisy on a bus); pass
 `--stream-text` when you really want them. Long text is truncated.
 
 `pi.result` is the final turn outcome
-(`{ok, session_id, session_file, response, error?}`). It is **sent directed** to
-the configured target worker (`--result-target`), or broadcast when no target is
-configured and the prompt used `wait: false`. A typical wiring is a reason
-worker that reacts to the coding result:
+(`{ok, request_id, trace_id, session_id, session_file, response?, error?}`). It is
+**sent directed** to the configured target worker (`--result-target`), or
+broadcast when no target is configured. A typical wiring is a reason worker that
+reacts to the coding result:
 
 ```sh
 niq-pi --result-target reason.0
