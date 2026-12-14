@@ -47,6 +47,8 @@ worker keeps no transcript of its own.
 | `pi.steer` | `{ text }` | `{ disposition: "queued" \| "handled" }` |
 | `pi.follow-up` | `{ text }` | same |
 | `pi.abort` | `{}` | `{ aborted }` |
+| `pi.model.list` | `{ provider? }` | `{ current, models: [{provider, id, name?, reasoning?, context_window?}] }` |
+| `pi.model.set` | `{ provider, model }` | `{ provider, model, applied }` |
 | `pi.status` | `{}` | `{ has_session, session_id, session_file, busy, queued, streaming, model, thinking_level, messages }` |
 | `worker.readme` | `{}` | text: live usage guide |
 
@@ -61,6 +63,11 @@ Notes:
   after it (follow-up) without waiting in the prompt queue.
 - `pi.abort` aborts the oldest unfinished turn (the running one, or the next
   queued one).
+- `pi.model.list` asks Pi's own `ModelRuntime` for models with usable
+  credentials (optionally narrowed to one provider). `pi.model.set` resolves the
+  id there and calls the session's `setModel`; without a session it saves the
+  choice for the next one (`applied: "next-session"`). The choice also becomes
+  the default for later sessions in this worker.
 - `pi.session.resume` needs `path` (a session file) or `continue_recent: true`.
 - `target` overrides the configured result target for one prompt;
   `forward_events` forwards every session event, not just the final result.

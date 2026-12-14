@@ -4,6 +4,8 @@ import {
   PI_ABORT,
   PI_EVENT,
   PI_FOLLOW_UP,
+  PI_MODEL_LIST,
+  PI_MODEL_SET,
   PI_PROMPT,
   PI_RESULT,
   PI_SESSION_NEW,
@@ -12,6 +14,7 @@ import {
   PI_STEER,
   PiWorker,
   type PiEventLike,
+  type PiModelCatalog,
   type PiSessionLike,
   type PiSessionSpec,
   type PiWorkerOptions,
@@ -172,6 +175,13 @@ class FakeSession implements PiSessionLike {
     for (const resolve of this.abortResolvers.splice(0)) resolve();
   }
 
+  readonly modelsSet: unknown[] = [];
+
+  async setModel(model: unknown): Promise<void> {
+    this.modelsSet.push(model);
+    this.model = model as { provider: string; id: string };
+  }
+
   clearQueue(): { steering: string[]; followUp: string[] } {
     const steering = this.steers.splice(0);
     const followUp = this.followUps.splice(0);
@@ -194,6 +204,18 @@ class FakeSession implements PiSessionLike {
   private emit(event: PiEventLike): void {
     for (const listener of this.listeners) listener(event);
   }
+}
+
+function fakeCatalog(): PiModelCatalog {
+  return {
+    list: async (provider?: string) =>
+      [
+        { provider: "fake", id: "fake-model" },
+        { provider: "fake", id: "m2" },
+      ].filter((m) => !provider || m.provider === provider),
+    resolve: async (provider: string, model: string) =>
+      provider === "fake" && model === "m2" ? { provider, id: model } : undefined,
+  };
 }
 
 function fakeFactory(sessions: FakeSession[]) {
@@ -432,5 +454,55 @@ describe("PiWorker", () => {
     const forwarded = directed.filter((d) => d.evt.type === PI_EVENT);
     expect(forwarded.length).toBeGreaterThan(0);
     expect(forwarded.every((d) => d.targets?.[0] === "reporter@bus")).toBe(true);
+  });
+
+  it("lists models from the catalog with the current one", async () => {
+    const session = new FakeSession();
+    const { factory } = fakeFactory([session]);
+    const { fetchImpl, publishes } = fakeBus([
+      { type: PI_SESSION_NEW, payload: {}, requestId: "req-0" },
+      { type: PI_MODEL_LIST, payload: {}, requestId: "req-1" },
+    ]);
+
+    await run(makeWorker(fetchImpl, { createSession: factory, modelCatalog: async () => fakeCatalog() }));
+
+    const reply = published(publishes, "send").find((r) => r.request_id === "req-1");
+    expect(reply?.type).toBe("request.completed");
+    expect(reply?.payload).toEqual({
+      current: "fake/fake-model",
+      models: [
+        { provider: "fake", id: "fake-model" },
+        { provider: "fake", id: "m2" },
+      ],
+    });
+  });
+
+  it("switches the session's model through the catalog", async () => {
+    const session = new FakeSession();
+    const { factory } = fakeFactory([session]);
+    const { fetchImpl, publishes } = fakeBus([
+      { type: PI_SESSION_NEW, payload: {}, requestId: "req-0" },
+      { type: PI_MODEL_SET, payload: { provider: "fake", model: "m2" }, requestId: "req-1" },
+    ]);
+
+    await run(makeWorker(fetchImpl, { createSession: factory, modelCatalog: async () => fakeCatalog() }));
+
+    expect(session.modelsSet).toEqual([{ provider: "fake", id: "m2" }]);
+    expect(session.model).toEqual({ provider: "fake", id: "m2" });
+    const reply = published(publishes, "send").find((r) => r.request_id === "req-1");
+    expect(reply?.payload).toEqual({ provider: "fake", model: "m2", applied: "session" });
+  });
+
+  it("rejects an unknown model", async () => {
+    const { factory } = fakeFactory([new FakeSession()]);
+    const { fetchImpl, publishes } = fakeBus([
+      { type: PI_MODEL_SET, payload: { provider: "fake", model: "nope" }, requestId: "req-1" },
+    ]);
+
+    await run(makeWorker(fetchImpl, { createSession: factory, modelCatalog: async () => fakeCatalog() }));
+
+    const reply = published(publishes, "send").find((r) => r.request_id === "req-1");
+    expect(reply?.type).toBe("request.failed");
+    expect(String(reply?.payload["error"])).toContain("model not found");
   });
 });

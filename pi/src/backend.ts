@@ -51,6 +51,10 @@ export const PI_STEER = "pi.steer";
 export const PI_FOLLOW_UP = "pi.follow-up";
 /** Abort the turn currently running. */
 export const PI_ABORT = "pi.abort";
+/** List the models this worker can switch to. */
+export const PI_MODEL_LIST = "pi.model.list";
+/** Switch the active session to another model. */
+export const PI_MODEL_SET = "pi.model.set";
 /** Read the backend's current session state. */
 export const PI_STATUS = "pi.status";
 /** Broadcast: a summarized Pi session event. */
@@ -84,6 +88,8 @@ export interface PiSessionLike {
   /** Drop queued steering/follow-up messages (what abort should not leave behind). */
   clearQueue(): { steering: string[]; followUp: string[] };
   abort(): Promise<void>;
+  /** Switch the model; the argument is a model descriptor from the catalog. */
+  setModel(model: unknown): Promise<void>;
   subscribe(listener: (event: PiEventLike) => void): () => void;
   dispose(): void;
   getLastAssistantText(): string | undefined;
@@ -116,6 +122,26 @@ export interface PiCreateResultLike {
 
 /** Builds a Pi session. Injectable so tests never need a model or credentials. */
 export type PiSessionFactory = (spec: PiSessionSpec) => Promise<PiCreateResultLike>;
+
+/** One model a caller can switch to. */
+export interface PiModelInfo {
+  provider: string;
+  id: string;
+  name?: string;
+  reasoning?: boolean;
+  context_window?: number;
+}
+
+/**
+ * Model discovery and resolution. Injectable so tests do not need Pi's
+ * credential store; the default is backed by `ModelRuntime`.
+ */
+export interface PiModelCatalog {
+  /** Models with usable credentials, optionally narrowed to one provider. */
+  list(provider?: string): Promise<PiModelInfo[]>;
+  /** The opaque descriptor `PiSessionLike.setModel` expects, or undefined. */
+  resolve(provider: string, model: string): Promise<unknown>;
+}
 
 /** Where diagnostics go. */
 export interface PiLogger {
@@ -153,6 +179,8 @@ export interface PiBackendOptions {
   streamText?: boolean;
   /** Use an already-built session factory (tests, embedding). */
   createSession?: PiSessionFactory;
+  /** Override model discovery (tests, embedding). Defaults to `ModelRuntime`. */
+  modelCatalog?: () => Promise<PiModelCatalog>;
   /**
    * Worker id that receives turn results as directed `pi.result` events.
    * Empty means results are broadcast. A `pi.prompt` call may override it with
@@ -178,6 +206,8 @@ export interface PiBackendOptions {
  *   pi.steer         steer the running turn
  *   pi.follow-up     queue after the running turn
  *   pi.abort         abort the running turn
+ *   pi.model.list    list available models
+ *   pi.model.set     switch model
  *   pi.status        current session state
  *
  * Publishes `pi.event` for lifecycle, tool and (optionally) text events.
@@ -189,6 +219,8 @@ export class PiBackend {
   private readonly defaultSpec: PiSessionSpec;
   private readonly resultTarget: string;
   private readonly forwardEvents: boolean;
+  private readonly modelCatalogFactory?: () => Promise<PiModelCatalog>;
+  private catalogPromise?: Promise<PiModelCatalog>;
 
   private session?: PiSessionLike;
   private unsubscribe?: () => void;
@@ -216,6 +248,7 @@ export class PiBackend {
     this.createSession = opts.createSession ?? createDefaultSession;
     this.resultTarget = opts.resultTarget?.trim() ?? "";
     this.forwardEvents = opts.forwardEvents ?? false;
+    this.modelCatalogFactory = opts.modelCatalog;
     this.defaultSpec = {
       ...(opts.cwd ? { cwd: opts.cwd } : {}),
       ...(opts.agentDir ? { agentDir: opts.agentDir } : {}),
@@ -384,6 +417,52 @@ export class PiBackend {
         }),
       },
       (evt) => this.serve(host, evt, (call) => this.handleAbort(call, host)),
+    );
+
+    host.register(
+      {
+        event: PI_MODEL_LIST,
+        description:
+          "List the models with usable credentials, plus the current one. Use model.set to switch.",
+        parameters: s.object({
+          provider: s.optional(s.string("Only list models of this provider")),
+        }),
+        response: s.object({
+          current: s.string("Current provider/model, empty when unset"),
+          models: s.array(
+            s.object({
+              provider: s.string("Provider id"),
+              id: s.string("Model id"),
+              name: s.optional(s.string("Display name")),
+              reasoning: s.optional(s.boolean("Whether the model supports reasoning")),
+              context_window: s.optional(s.integer("Context window in tokens")),
+            }),
+            "Available models",
+          ),
+        }),
+      },
+      (evt) => this.serve(host, evt, (call) => this.handleModelList(call, host, evt)),
+    );
+
+    host.register(
+      {
+        event: PI_MODEL_SET,
+        description:
+          "Switch the active session to another model (see model.list). Creates a session if none exists, and applies to the next prompt.",
+        parameters: s.object({
+          provider: s.string("Provider id"),
+          model: s.string("Model id"),
+        }),
+        response: s.object({
+          provider: s.string("Provider now in effect"),
+          model: s.string("Model now in effect"),
+          applied: s.enumOf(
+            ["session", "next-session"],
+            "session: switched the live session; next-session: no session yet, saved for the next one",
+          ),
+        }),
+      },
+      (evt) => this.serve(host, evt, (call) => this.handleModelSet(call, host, evt)),
     );
 
     host.register(
@@ -579,6 +658,75 @@ export class PiBackend {
         call.traceID,
       );
     }
+  }
+
+  private async handleModelList(
+    call: ToolCall,
+    host: ToolHost,
+    evt: Event,
+  ): Promise<void> {
+    if (!call.callID) return;
+    const provider = argStr(evt.payload, "provider");
+    const catalog = await this.catalog();
+    const models = await catalog.list(provider || undefined);
+    const current = this.session ? modelLabel(this.session) : modelLabelFromSpec(this.spec);
+    await host.replyCompleted(
+      call.callerID,
+      call.callID,
+      { current, models },
+      call.traceID,
+    );
+  }
+
+  /**
+   * Switch models. With a live session Pi's own `setModel` applies it; without
+   * one the choice is saved for the next session. The catalog resolves the id
+   * to the descriptor Pi expects.
+   */
+  private async handleModelSet(
+    call: ToolCall,
+    host: ToolHost,
+    evt: Event,
+  ): Promise<void> {
+    const provider = argStr(evt.payload, "provider");
+    const modelId = argStr(evt.payload, "model");
+    if (!provider || !modelId) throw new Error("provider and model are required");
+    if (this.active || this.queued > 0) {
+      throw new Error("a turn is running; wait for it or abort it before switching models");
+    }
+
+    const catalog = await this.catalog();
+    const model = await catalog.resolve(provider, modelId);
+    if (!model) throw new Error(`model not found: ${provider}/${modelId}`);
+
+    // The choice outlives this session: the next one starts on it too.
+    this.spec.provider = provider;
+    this.spec.model = modelId;
+    this.defaultSpec.provider = provider;
+    this.defaultSpec.model = modelId;
+
+    let applied: "session" | "next-session" = "next-session";
+    if (this.session) {
+      await this.session.setModel(model);
+      applied = "session";
+    }
+
+    if (call.callID) {
+      await host.replyCompleted(
+        call.callerID,
+        call.callID,
+        { provider, model: modelId, applied },
+        call.traceID,
+      );
+    }
+  }
+
+  /** Model discovery, created once per worker. */
+  private catalog(): Promise<PiModelCatalog> {
+    if (!this.catalogPromise) {
+      this.catalogPromise = (this.modelCatalogFactory ?? defaultModelCatalog)();
+    }
+    return this.catalogPromise;
   }
 
   private async handleStatus(call: ToolCall, host: ToolHost): Promise<void> {
@@ -820,6 +968,8 @@ export class PiBackend {
       `  \`${PI_STEER}\`          steer the running turn`,
       `  \`${PI_FOLLOW_UP}\`      queue a message for after the running turn`,
       `  \`${PI_ABORT}\`          abort the running turn`,
+      `  \`${PI_MODEL_LIST}\`     list available models (optionally by provider)`,
+      `  \`${PI_MODEL_SET}\`      switch model, e.g. {provider, model}`,
       `  \`${PI_STATUS}\`         session and turn state`,
       ``,
       `Every session event is broadcast as \`${PI_EVENT}\` (lifecycle, tools,`,
@@ -868,6 +1018,29 @@ async function createDefaultSession(spec: PiSessionSpec): Promise<PiCreateResult
   return {
     session,
     ...(modelFallbackMessage ? { modelFallbackMessage } : {}),
+  };
+}
+
+// ── Model catalog ──
+
+/**
+ * The default catalog: Pi's own `ModelRuntime`, which knows the built-in and
+ * configured providers, their models and which ones have credentials.
+ */
+async function defaultModelCatalog(): Promise<PiModelCatalog> {
+  const runtime = await ModelRuntime.create();
+  return {
+    list: async (provider) => {
+      const models = await runtime.getAvailable(provider);
+      return models.map((m) => ({
+        provider: m.provider,
+        id: m.id,
+        ...(m.name ? { name: m.name } : {}),
+        ...(m.reasoning ? { reasoning: true } : {}),
+        ...(m.contextWindow ? { context_window: m.contextWindow } : {}),
+      }));
+    },
+    resolve: async (provider, model) => runtime.getModel(provider, model),
   };
 }
 
