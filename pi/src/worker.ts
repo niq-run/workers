@@ -58,7 +58,7 @@ export const PI_PUBLISHES = [
   },
   {
     type: PI_RESULT,
-    description: "Final turn result, sent to the configured target worker (or broadcast)",
+    description: "Final turn result, sent directed to the target worker (the caller by default)",
   },
 ];
 

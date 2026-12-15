@@ -52,7 +52,7 @@ Notes:
 - `codex.prompt` creates a thread on first use. It **always answers
   immediately** once the prompt is accepted; the turn's outcome arrives later as
   a `codex.result` event (`{ok, request_id, trace_id, thread_id, final_response,
-  items, usage?, error?}`), directed to the result target or broadcast. Turns on
+  items, usage?, error?}`), directed to the target worker (the caller by default). Turns on
   one thread are **serialized**: a prompt sent while another turn runs waits its
   turn.
 - `codex.abort` aborts the oldest unfinished turn (the running one, or the next
@@ -79,8 +79,9 @@ Payloads are bounded: long agent text and command output are truncated.
 
 `codex.result` is the final turn outcome
 (`{ok, request_id, trace_id, thread_id, final_response, items, usage?, error?}`).
-It is **sent directed** to the configured target worker (`--result-target`), or
-broadcast when no target is configured. A typical wiring is a reason worker that
+It is **always sent directed**, never broadcast. The recipient is, in order:
+the `target` argument of the prompt, the worker's configured `--result-target`,
+or the caller that sent the prompt. A typical wiring is a reason worker that
 reacts to the coding result:
 
 ```sh
@@ -107,7 +108,7 @@ Flags beat environment variables; everything is optional.
 | `codex` executable | `--codex-path` | `CODEX_PATH` | SDK-managed |
 | API key | `--api-key` | `CODEX_API_KEY` | Codex CLI login |
 | OpenAI-compatible URL | `--codex-base-url` | `CODEX_BASE_URL` | Codex CLI default |
-| Result target worker | `--result-target` | `CODEX_RESULT_TARGET` | none (broadcast only) |
+| Result target worker | `--result-target` | `CODEX_RESULT_TARGET` | none (results go to the caller) |
 | Forward every event | `--forward-events` | `CODEX_FORWARD_EVENTS` | off |
 
 Auth: if you have run `codex login`, no key is needed. Otherwise pass

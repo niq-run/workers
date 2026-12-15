@@ -57,7 +57,7 @@ Notes:
 - `pi.prompt` creates a session on first use. It **always answers immediately**
   once the prompt is accepted; the turn's outcome arrives later as a `pi.result`
   event (`{ok, request_id, trace_id, session_id, session_file, response?, error?}`),
-  directed to the result target or broadcast. Prompts are **serialized**: a
+  directed to the target worker (the caller by default). Prompts are **serialized**: a
   prompt sent while another turn runs waits its turn.
 - `pi.steer` / `pi.follow-up` reach *into* the running turn (steer) or queue
   after it (follow-up) without waiting in the prompt queue.
@@ -93,9 +93,10 @@ Token deltas are **not** broadcast by default (they are noisy on a bus); pass
 
 `pi.result` is the final turn outcome
 (`{ok, request_id, trace_id, session_id, session_file, response?, error?}`). It is
-**sent directed** to the configured target worker (`--result-target`), or
-broadcast when no target is configured. A typical wiring is a reason worker that
-reacts to the coding result:
+**always sent directed**, never broadcast. The recipient is, in order: the
+`target` argument of the prompt, the worker's configured `--result-target`, or
+the caller that sent the prompt. A typical wiring is a reason worker that reacts
+to the coding result:
 
 ```sh
 niq-pi --result-target reason.0
@@ -120,7 +121,7 @@ Flags beat environment variables; everything is optional.
 | Persistence | `--no-persist` | `PI_PERSIST=false` | persist |
 | Session directory | `--session-dir` | `PI_SESSION_DIR` | Pi default |
 | Stream token deltas | `--stream-text` | `PI_STREAM_TEXT=1` | off |
-| Result target worker | `--result-target` | `PI_RESULT_TARGET` | none (broadcast only) |
+| Result target worker | `--result-target` | `PI_RESULT_TARGET` | none (results go to the caller) |
 | Forward every event | `--forward-events` | `PI_FORWARD_EVENTS` | off |
 
 Credentials and model catalogs are Pi's own (`~/.pi/agent`), so `pi` configured

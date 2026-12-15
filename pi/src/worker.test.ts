@@ -293,7 +293,7 @@ describe("PiWorker", () => {
       result_event: PI_RESULT,
     });
 
-    const results = published(publishes, "broadcast").filter((e) => e.type === PI_RESULT);
+    const results = published(publishes, "send").filter((e) => e.type === PI_RESULT);
     expect(results).toHaveLength(1);
     expect(results[0].payload).toMatchObject({
       ok: true,
@@ -322,7 +322,7 @@ describe("PiWorker", () => {
     // The prompt was accepted…
     expect(published(publishes, "send")[0].type).toBe("request.completed");
     // …and the failure arrives as the result.
-    const result = published(publishes, "broadcast").find((e) => e.type === PI_RESULT);
+    const result = published(publishes, "send").find((e) => e.type === PI_RESULT);
     expect(result?.payload).toMatchObject({ ok: false, request_id: "req-1" });
     expect(String(result?.payload["error"])).toContain("429");
   });

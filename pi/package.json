@@ -1,6 +1,6 @@
 {
   "name": "@niq.run/pi-worker",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Pi coding-agent interface worker for niq — embeds @earendil-works/pi-coding-agent in-process: start or resume sessions, prompt, steer, follow up, abort and stream events.",
   "type": "module",
   "main": "./dist/worker.js",

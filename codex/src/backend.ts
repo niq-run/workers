@@ -46,7 +46,7 @@ export const CODEX_STATUS = "codex.status";
 export const CODEX_ABORT = "codex.abort";
 /** Broadcast: a summarized Codex turn event. */
 export const CODEX_EVENT = "codex.event";
-/** Directed result of a turn (or broadcast when no target is configured). */
+/** Directed result of a turn: to the target worker, the caller by default. */
 export const CODEX_RESULT = "codex.result";
 
 /** Sandbox policy accepted by the Codex CLI. */
@@ -132,8 +132,8 @@ export interface CodexBackendOptions {
   createClient?: (opts: CodexBackendOptions) => CodexClientLike;
   /**
    * Worker id that receives turn results as directed `codex.result` events.
-   * Empty means results are broadcast. A `codex.prompt` call may override it
-   * with `target`.
+   * Empty means the result goes to the caller of `codex.prompt`, which may
+   * override it with `target`.
    */
   resultTarget?: string;
   /**
@@ -325,7 +325,7 @@ export class CodexBackend {
       {
         event: CODEX_PROMPT,
         description:
-          "Send a prompt to the active Codex thread and run one turn. Creates a thread if none exists. Replies immediately once the prompt is accepted; the outcome is delivered as a codex.result event (directed to the result target, or broadcast).",
+          "Send a prompt to the active Codex thread and run one turn. Creates a thread if none exists. Replies immediately once the prompt is accepted; the outcome is delivered as a codex.result event (directed to the target worker: the target param, the configured target, else the caller).",
         parameters: s.object({
           text: s.string("The prompt / user message"),
           target: s.optional(
@@ -438,7 +438,7 @@ export class CodexBackend {
       }
       return;
     }
-    const target = argStr(evt.payload, "target") || this.resultTarget;
+    const target = argStr(evt.payload, "target") || this.resultTarget || call.callerID;
     const forwardEvents =
       typeof evt.payload["forward_events"] === "boolean"
         ? evt.payload["forward_events"]
@@ -451,7 +451,7 @@ export class CodexBackend {
     );
 
     // The prompt is always asynchronous: accept it now, deliver the outcome as
-    // a codex.result event (directed to the result target, or broadcast).
+    // a codex.result event (directed to the target worker: the target param, the configured target, else the caller).
     if (call.callID) {
       await host.replyCompleted(
         call.callerID,
@@ -721,19 +721,16 @@ export class CodexBackend {
     }
   }
 
-  /**
-   * Deliver a turn result: directed to the configured worker when there is
-   * one, otherwise broadcast so any subscriber can see it.
-   */
+  /** Deliver a turn result, always directed: results are never broadcast. */
   private async deliverResult(
     target: string,
     payload: Record<string, unknown>,
   ): Promise<void> {
-    if (target) {
-      await this.sendTo(target, CODEX_RESULT, payload);
+    if (!target) {
+      this.logger.warn(`[${NS}] no result target (caller unknown); dropping result`);
       return;
     }
-    await this.broadcast(CODEX_RESULT, payload);
+    await this.sendTo(target, CODEX_RESULT, payload);
   }
 
   private renderReadme(): string {
@@ -744,7 +741,7 @@ export class CodexBackend {
       `Identity: \`${this.h?.id ?? "?"}\` (type \`${NS}\`)`,
       `Working directory: \`${this.threadOptions.workingDirectory ?? process.cwd()}\``,
       `Model: \`${this.threadOptions.model ?? "CLI default"}\``,
-      `Result target: \`${this.resultTarget || "(none — results are only broadcast for wait=false turns)"}\``,
+      `Result target: \`${this.resultTarget || "(none — results go to the caller)"}\``,
       `Session: ${session ? `thread \`${session.threadId ?? "(id pending)"}\`, ${session.turns} turn(s)` : "none yet"}`,
       ``,
       `Tools:`,
@@ -758,8 +755,8 @@ export class CodexBackend {
       ``,
       `Every turn also broadcasts summarized events as \`${CODEX_EVENT}\``,
       `(thread.started, item.completed, turn.completed, turn.failed, error).`,
-      `When a result target is configured, the final result is also sent there`,
-      `as a directed \`${CODEX_RESULT}\` event ({ok, thread_id, final_response, items, usage?, error?}).`,
+      `The final result is sent as a directed \`${CODEX_RESULT}\` event to the target`,
+      `worker (the caller by default): {ok, request_id, thread_id, final_response, items, usage?, error?}.`,
       ``,
       `Try: \`${CODEX_PROMPT}\` with \`{"text":"list the files here"}\`,`,
       `then resume the reported thread id later with \`${CODEX_SESSION_RESUME}\`.`,

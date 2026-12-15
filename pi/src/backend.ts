@@ -59,7 +59,7 @@ export const PI_MODEL_SET = "pi.model.set";
 export const PI_STATUS = "pi.status";
 /** Broadcast: a summarized Pi session event. */
 export const PI_EVENT = "pi.event";
-/** Directed result of a turn (or broadcast when no target is configured). */
+/** Directed result of a turn: to the target worker, the caller by default. */
 export const PI_RESULT = "pi.result";
 
 /** Thinking levels accepted by Pi. */
@@ -183,8 +183,8 @@ export interface PiBackendOptions {
   modelCatalog?: () => Promise<PiModelCatalog>;
   /**
    * Worker id that receives turn results as directed `pi.result` events.
-   * Empty means results are broadcast. A `pi.prompt` call may override it with
-   * `target`.
+   * Empty means the result goes to the caller of `pi.prompt`, which may
+   * override it with `target`.
    */
   resultTarget?: string;
   /**
@@ -357,7 +357,7 @@ export class PiBackend {
       {
         event: PI_PROMPT,
         description:
-          "Send a prompt to the active Pi session and run one turn. Creates a session if none exists. Replies immediately once the prompt is accepted; the outcome is delivered as a pi.result event (directed to the result target, or broadcast).",
+          "Send a prompt to the active Pi session and run one turn. Creates a session if none exists. Replies immediately once the prompt is accepted; the outcome is delivered as a pi.result event (directed to the target worker: the target param, the configured target, else the caller).",
         parameters: s.object({
           text: s.string("The prompt / user message"),
           target: s.optional(
@@ -533,7 +533,7 @@ export class PiBackend {
       }
       return;
     }
-    const target = argStr(evt.payload, "target") || this.resultTarget;
+    const target = argStr(evt.payload, "target") || this.resultTarget || call.callerID;
     const forwardEvents =
       typeof evt.payload["forward_events"] === "boolean"
         ? evt.payload["forward_events"]
@@ -568,7 +568,7 @@ export class PiBackend {
     });
 
     // The prompt is always asynchronous: accept it now, deliver the outcome as
-    // a pi.result event (directed to the result target, or broadcast).
+    // a pi.result event (directed to the target worker: the target param, the configured target, else the caller).
     if (call.callID) {
       await host.replyCompleted(
         call.callerID,
@@ -893,19 +893,16 @@ export class PiBackend {
     }
   }
 
-  /**
-   * Deliver a turn result: directed to the configured worker when there is
-   * one, otherwise broadcast so any subscriber can see it.
-   */
+  /** Deliver a turn result, always directed: results are never broadcast. */
   private async deliverResult(
     target: string,
     payload: Record<string, unknown>,
   ): Promise<void> {
-    if (target) {
-      await this.sendTo(target, PI_RESULT, payload);
+    if (!target) {
+      this.logger.warn(`[${NS}] no result target (caller unknown); dropping result`);
       return;
     }
-    await this.broadcast(PI_RESULT, payload);
+    await this.sendTo(target, PI_RESULT, payload);
   }
 
   // ── Internals ──
@@ -952,7 +949,7 @@ export class PiBackend {
       `Identity: \`${this.h?.id ?? "?"}\` (type \`${NS}\`)`,
       `Working directory: \`${this.spec.cwd ?? process.cwd()}\``,
       `Model: \`${session ? modelLabel(session) : modelLabelFromSpec(this.spec) || "Pi default"}\``,
-      `Result target: \`${this.resultTarget || "(none — results are broadcast)"}\``,
+      `Result target: \`${this.resultTarget || "(none — results go to the caller)"}\``,
       `Session: ${
         session
           ? `\`${session.sessionId}\` (${session.messages.length} message(s))${session.sessionFile ? ` at \`${session.sessionFile}\`` : ""}`
@@ -974,9 +971,9 @@ export class PiBackend {
       ``,
       `Every session event is broadcast as \`${PI_EVENT}\` (lifecycle, tools,`,
       `compaction, retries; text deltas only when the worker is started with`,
-      `--stream-text). When a result target is configured, the final result is`,
-      `also sent there as a directed \`${PI_RESULT}\` event`,
-      `({ok, session_id, session_file, response, error?}).`,
+      `--stream-text). The final result is sent as a directed \`${PI_RESULT}\` event`,
+      `to the target worker (the caller by default):`,
+      `{ok, request_id, session_id, session_file, response?, error?}.`,
     ].join("\n");
   }
 }

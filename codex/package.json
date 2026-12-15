@@ -1,6 +1,6 @@
 {
   "name": "@niq.run/codex-worker",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Codex coding-agent interface worker for niq — drives OpenAI Codex threads through @openai/codex-sdk: start or resume sessions, run prompts, stream turn events and abort.",
   "type": "module",
   "main": "./dist/worker.js",

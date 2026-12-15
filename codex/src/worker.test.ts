@@ -242,7 +242,7 @@ describe("CodexWorker", () => {
     expect(reply.type).toBe("request.completed");
     expect(reply.payload).toMatchObject({ accepted: true, result_event: CODEX_RESULT });
 
-    const results = published(publishes, "broadcast").filter((e) => e.type === CODEX_RESULT);
+    const results = published(publishes, "send").filter((e) => e.type === CODEX_RESULT);
     expect(results).toHaveLength(1);
     expect(results[0].payload).toMatchObject({
       ok: true,
@@ -310,7 +310,7 @@ describe("CodexWorker", () => {
     expect(abortReply?.type).toBe("request.completed");
     expect(abortReply?.payload).toEqual({ aborted: true });
 
-    const result = published(publishes, "broadcast").find((e) => e.type === CODEX_RESULT);
+    const result = published(publishes, "send").find((e) => e.type === CODEX_RESULT);
     expect(result?.payload).toMatchObject({ ok: false, request_id: "req-1" });
   });
 
@@ -325,7 +325,7 @@ describe("CodexWorker", () => {
     expect(published(publishes, "send")).toHaveLength(0);
   });
 
-  it("delivers the result as a broadcast event when no target is configured", async () => {
+  it("directs the result to the caller when no target is configured", async () => {
     const thread = new FakeThread([
       [
         { type: "thread.started", thread_id: "thread-9" },
@@ -344,7 +344,7 @@ describe("CodexWorker", () => {
     expect(reply.type).toBe("request.completed");
     expect(reply.payload).toMatchObject({ accepted: true, thread_id: "" });
 
-    const results = published(publishes, "broadcast").filter(
+    const results = published(publishes, "send").filter(
       (e) => e.type === CODEX_RESULT,
     );
     expect(results).toHaveLength(1);
