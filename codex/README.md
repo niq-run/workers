@@ -70,7 +70,7 @@ Notes:
 |---|---|
 | `thread.started` | `thread_id` |
 | `turn.started` | — |
-| `item.started` / `item.updated` / `item.completed` | `item`: `{id, type}` plus type-specific fields (agent text, command + exit code + truncated output, file changes, MCP tool, todo list, …) |
+| `item.started` / `item.updated` / `item.completed` | `item`: `{id, type}` plus type-specific fields (agent text, command + exit code + truncated output, file changes, MCP tool with bounded arguments/result, tool name, todo list, …) |
 | `turn.completed` | `usage` |
 | `turn.failed` | `error` |
 | `error` | `message` |

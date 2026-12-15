@@ -818,6 +818,27 @@ function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}… (${text.length - max} chars truncated)`;
 }
 
+/** Bound for tool arguments forwarded on the event stream. */
+const TOOL_ARGS_MAX = 4000;
+/** Bound for a tool's result or error forwarded on the event stream. */
+const TOOL_RESULT_MAX = 4000;
+
+/** Render a value for the event stream and bound it. */
+function truncateJson(value: unknown, max: number): string {
+  if (value === undefined || value === null) return "";
+  let text: string;
+  if (typeof value === "string") {
+    text = value;
+  } else {
+    try {
+      text = JSON.stringify(value) ?? String(value);
+    } catch {
+      text = String(value);
+    }
+  }
+  return truncate(text, max);
+}
+
 /** Compact a raw Codex event to a bus-safe payload. */
 function summarizeEvent(evt: CodexEventLike): Record<string, unknown> {
   const out: Record<string, unknown> = { type: evt.type };
@@ -856,6 +877,24 @@ function summarizeItem(item: Record<string, unknown>): Record<string, unknown> {
       out["server"] = item["server"];
       out["tool"] = item["tool"];
       out["status"] = item["status"];
+      out["arguments"] = truncateJson(item["arguments"], TOOL_ARGS_MAX);
+      if (item["result"] !== undefined) {
+        out["result"] = truncateJson(item["result"], TOOL_RESULT_MAX);
+      }
+      if (item["error"] !== undefined) {
+        out["error"] = truncateJson(item["error"], TOOL_RESULT_MAX);
+      }
+      break;
+    case "tool_call":
+      out["tool"] = item["tool"];
+      break;
+    case "collab_tool_call":
+      out["tool"] = item["tool"];
+      out["status"] = item["status"];
+      out["prompt"] = truncateJson(item["prompt"], TOOL_ARGS_MAX);
+      break;
+    case "function_call_output":
+      out["name"] = item["name"];
       break;
     case "web_search":
       out["query"] = item["query"];

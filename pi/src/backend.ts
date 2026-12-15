@@ -1135,6 +1135,27 @@ function truncate(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max)}… (${text.length - max} chars truncated)`;
 }
 
+/** Bound for tool arguments forwarded on the event stream. */
+const TOOL_ARGS_MAX = 4000;
+/** Bound for a tool's (partial or final) result forwarded on the event stream. */
+const TOOL_RESULT_MAX = 4000;
+
+/** Render a value for the event stream and bound it. */
+function truncateJson(value: unknown, max: number): string {
+  if (value === undefined || value === null) return "";
+  let text: string;
+  if (typeof value === "string") {
+    text = value;
+  } else {
+    try {
+      text = JSON.stringify(value) ?? String(value);
+    } catch {
+      text = String(value);
+    }
+  }
+  return truncate(text, max);
+}
+
 /** Extract plain text from a Pi message's content blocks. */
 function messageText(message: unknown): string {
   const msg = message as { content?: unknown } | null;
@@ -1149,6 +1170,21 @@ function messageText(message: unknown): string {
       .join("");
   }
   return "";
+}
+
+/** Extract thinking text from a Pi message's content blocks. */
+function messageThinking(message: unknown): string {
+  const msg = message as { content?: unknown } | null;
+  const content = msg?.content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((c): c is { type: string; thinking: string } =>
+      Boolean(c) && typeof c === "object" &&
+      (c as { type?: unknown }).type === "thinking" &&
+      typeof (c as { thinking?: unknown }).thinking === "string",
+    )
+    .map((c) => c.thinking)
+    .join("");
 }
 
 /**
@@ -1178,6 +1214,8 @@ function summarizePiEvent(
       out["role"] = msg?.role ?? msg?.type ?? "unknown";
       if (evt.type === "message_end" && msg?.role === "assistant") {
         out["text"] = truncate(messageText(evt["message"]), 8000);
+        const thinking = messageThinking(evt["message"]);
+        if (thinking) out["thinking"] = truncate(thinking, 8000);
       }
       return out;
     }
@@ -1192,14 +1230,19 @@ function summarizePiEvent(
     case "tool_execution_start":
       out["tool"] = evt["toolName"];
       out["tool_call_id"] = evt["toolCallId"];
+      out["args"] = truncateJson(evt["args"], TOOL_ARGS_MAX);
       return out;
     case "tool_execution_update":
       out["tool"] = evt["toolName"];
+      out["tool_call_id"] = evt["toolCallId"];
+      out["partial"] = truncateJson(evt["partialResult"], TOOL_RESULT_MAX);
       return out;
     case "tool_execution_end":
       out["tool"] = evt["toolName"];
+      out["tool_call_id"] = evt["toolCallId"];
       out["is_error"] = evt["isError"];
       out["duration_ms"] = evt["durationMs"];
+      out["result"] = truncateJson(evt["result"], TOOL_RESULT_MAX);
       return out;
     case "compaction_start":
       out["reason"] = evt["reason"];

@@ -83,7 +83,7 @@ Notes:
 | `agent_settled` | `aborted` |
 | `message_start` / `message_end` | `role`; assistant text on `message_end` |
 | `message_update` | `delta` (only with `--stream-text`) |
-| `tool_execution_start` / `_update` / `_end` | `tool`, `tool_call_id`; `is_error`, `duration_ms` on end |
+| `tool_execution_start` / `_update` / `_end` | `tool`, `tool_call_id`; bounded `args` on start, `partial` on update, `result` + `is_error` + `duration_ms` on end |
 | `compaction_start` / `compaction_end` | `reason`; `aborted`, `will_retry` on end |
 | `auto_retry_start` / `auto_retry_end` | attempt, error, success |
 | `queue_update` | `steering`, `follow_up` |

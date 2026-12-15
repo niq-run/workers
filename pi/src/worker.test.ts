@@ -131,8 +131,19 @@ class FakeSession implements PiSessionLike {
       message: { role: "assistant" },
       assistantMessageEvent: { type: "text_delta", delta: "partial" },
     });
-    this.emit({ type: "tool_execution_start", toolName: "read", toolCallId: "t1" });
-    this.emit({ type: "tool_execution_end", toolName: "read", toolCallId: "t1", isError: false });
+    this.emit({
+      type: "tool_execution_start",
+      toolName: "read",
+      toolCallId: "t1",
+      args: { path: "a.txt" },
+    });
+    this.emit({
+      type: "tool_execution_end",
+      toolName: "read",
+      toolCallId: "t1",
+      isError: false,
+      result: { content: [{ type: "text", text: "file body" }] },
+    });
     if (turn === "hang") {
       await new Promise<void>((resolve) => this.abortResolvers.push(resolve));
       throw new Error("aborted");
@@ -309,6 +320,9 @@ describe("PiWorker", () => {
       "agent_end",
       "agent_settled",
     ]);
+    // Tool parameters and results ride along, bounded.
+    expect(events[1].payload["args"]).toContain("a.txt");
+    expect(events[2].payload["result"]).toContain("file body");
   });
 
   it("reports a provider failure in the transcript in the result event", async () => {

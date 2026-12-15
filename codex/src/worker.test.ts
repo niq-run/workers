@@ -387,4 +387,43 @@ describe("CodexWorker", () => {
     expect(forwarded.length).toBeGreaterThan(0);
     expect(forwarded.every((d) => d.targets?.[0] === "reporter@bus")).toBe(true);
   });
+
+  it("summarizes tool parameters and results in codex.event", async () => {
+    const thread = new FakeThread([
+      [
+        {
+          type: "item.completed",
+          item: {
+            id: "i1",
+            type: "mcp_tool_call",
+            server: "srv",
+            tool: "lookup",
+            status: "completed",
+            arguments: { path: "a.txt" },
+            result: { content: [{ type: "text", text: "ok" }] },
+          },
+        },
+        { type: "item.completed", item: { id: "i2", type: "tool_call", tool: "my_tool" } },
+        { type: "turn.completed", usage: {} },
+      ],
+    ]);
+    const client = new FakeCodex([thread]);
+    const { fetchImpl, publishes } = fakeBus([
+      { type: CODEX_PROMPT, payload: { text: "go" }, requestId: "req-1" },
+    ]);
+
+    await run(makeWorker(fetchImpl, { client }));
+
+    const events = published(publishes, "broadcast").filter((e) => e.type === CODEX_EVENT);
+    const mcp = events.find(
+      (e) => (e.payload["item"] as Record<string, unknown>)["type"] === "mcp_tool_call",
+    )?.payload["item"] as Record<string, unknown>;
+    expect(String(mcp["arguments"])).toContain("a.txt");
+    expect(String(mcp["result"])).toContain("ok");
+
+    const toolCall = events.find(
+      (e) => (e.payload["item"] as Record<string, unknown>)["type"] === "tool_call",
+    )?.payload["item"] as Record<string, unknown>;
+    expect(toolCall["tool"]).toBe("my_tool");
+  });
 });
