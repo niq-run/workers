@@ -1,0 +1,235 @@
+name: Release
+
+# One path-qualified tag publishes exactly one package. The tag names both the
+# language tree/directory and the version, so two packages at the same version
+# never collide and packages in ts/ and go/ are never confused:
+#
+#   ts/<worker>/vX.Y.Z    e.g. ts/hello/v0.3.2, ts/codex/v0.1.3
+#     -> verifies ts/<worker>/package.json is exactly X.Y.Z, typechecks/tests/
+#        builds only that workspace, and publishes only that npm package.
+#
+#   go/<worker>/vX.Y.Z    e.g. go/workspace/v0.1.0
+#     -> tests go/<worker>, builds its niq-<worker> archives with goreleaser,
+#        creates/updates the GitHub Release for the tag, and publishes the Go
+#        worker's npm packages (main + per-platform optional packages).
+#
+# Tags follow the path convention Go uses for subdirectory modules
+# (<dir>/vX.Y.Z). Each Go worker directory is expected to carry its own
+# .goreleaser.yaml and npm/publish-npm.sh; each TS worker is a workspace under
+# ts/. Bump the package version, commit, then push its tag.
+
+on:
+  push:
+    tags:
+      - 'ts/*/v*'
+      - 'go/*/v*'
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      kind: ${{ steps.parse.outputs.kind }}
+      version: ${{ steps.parse.outputs.version }}
+      worker: ${{ steps.parse.outputs.worker }}
+      package: ${{ steps.parse.outputs.package }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Resolve package and version from tag
+        id: parse
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version_re='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+
+          if [[ ! "$tag" =~ ^(ts|go)/([^/]+)/v(.+)$ ]]; then
+            echo "::error::tag ${tag} must be ts/<worker>/vX.Y.Z or go/<worker>/vX.Y.Z" >&2
+            exit 1
+          fi
+          kind="${BASH_REMATCH[1]}"
+          worker="${BASH_REMATCH[2]}"
+          version="${BASH_REMATCH[3]}"
+          if ! [[ "$version" =~ $version_re ]]; then
+            echo "::error::tag version must be X.Y.Z (got ${tag})" >&2
+            exit 1
+          fi
+
+          if [ "${kind}" = "ts" ]; then
+            dir="ts/${worker}"
+            if [ ! -f "${dir}/package.json" ]; then
+              echo "::error::no TypeScript worker '${worker}' (expected ${dir}/package.json)" >&2
+              exit 1
+            fi
+            package="$(node -p "require('./${dir}/package.json').name")"
+            pkgversion="$(node -p "require('./${dir}/package.json').version")"
+            if [ "${pkgversion}" != "${version}" ]; then
+              echo "::error::tag ${tag} wants ${package}@${version}, but ${dir}/package.json is ${pkgversion}; bump it first" >&2
+              exit 1
+            fi
+          else
+            dir="go/${worker}"
+            if [ ! -f "${dir}/.goreleaser.yaml" ] || [ ! -x "${dir}/npm/publish-npm.sh" ]; then
+              echo "::error::no release-ready Go worker '${worker}' (need ${dir}/.goreleaser.yaml and ${dir}/npm/publish-npm.sh)" >&2
+              exit 1
+            fi
+            package="$(node -p "require('./${dir}/npm/package.json').name")"
+          fi
+
+          echo "kind=${kind}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "worker=${worker}" >> "$GITHUB_OUTPUT"
+          echo "package=${package}" >> "$GITHUB_OUTPUT"
+          echo "Release ${tag}: ${package}@${version}"
+
+  go-release:
+    needs: resolve
+    if: needs.resolve.outputs.kind == 'go'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+
+      - name: Test Go worker
+        working-directory: go
+        run: |
+          go test "./${{ needs.resolve.outputs.worker }}/..." -count=1
+          go vet "./${{ needs.resolve.outputs.worker }}/..."
+
+      # goreleaser builds/checksums the archives without trying to parse the
+      # path-qualified tag as semver; the workflow below creates the GitHub
+      # Release at that exact tag. NIQ_VERSION supplies the binary version.
+      - name: Build archives
+        env:
+          NIQ_VERSION: ${{ needs.resolve.outputs.version }}
+        run: goreleaser release --snapshot --clean --config "go/${{ needs.resolve.outputs.worker }}/.goreleaser.yaml"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          WORKER: ${{ needs.resolve.outputs.worker }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/"niq-${WORKER}"_*.tar.gz dist/"niq-${WORKER}"_*.zip dist/checksums.txt)
+          if [ "${#assets[@]}" -lt 2 ]; then
+            echo "::error::expected niq-${WORKER} archives and checksums.txt in dist/" >&2
+            ls -la dist >&2 || true
+            exit 1
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${assets[@]}" --clobber
+            exit 0
+          fi
+
+          args=(release create "${TAG}" "${assets[@]}"
+            --title "niq-${WORKER} v${VERSION}"
+            --target "${GITHUB_SHA}"
+            --verify-tag)
+          if [ -f "releases/${TAG}.md" ]; then
+            echo "Using releases/${TAG}.md as the release body."
+            args+=(--notes-file "releases/${TAG}.md")
+          elif [ -f releases/LATEST.md ] && grep -Fq -- "${TAG}" releases/LATEST.md; then
+            echo "Using releases/LATEST.md as the release body (it mentions ${TAG})."
+            args+=(--notes-file releases/LATEST.md)
+          else
+            echo "::warning::No release notes for ${TAG}; generating notes."
+            args+=(--generate-notes)
+          fi
+          gh "${args[@]}"
+
+  go-npm:
+    needs: [resolve, go-release]
+    if: needs.resolve.outputs.kind == 'go'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: https://registry.npmjs.org
+
+      - name: Fetch niq-${{ needs.resolve.outputs.worker }} archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          WORKER: ${{ needs.resolve.outputs.worker }}
+        run: gh release download "${TAG}" --dir dist --pattern "niq-${WORKER}_*" --clobber
+
+      - name: Check npm token
+        id: npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::NPM_TOKEN is not configured; skipping Go worker npm publish"
+          fi
+
+      - name: Publish Go worker npm packages
+        if: steps.npm.outputs.enabled == 'true'
+        run: |
+          "./go/${{ needs.resolve.outputs.worker }}/npm/publish-npm.sh" "${{ needs.resolve.outputs.version }}" ./dist
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  ts-npm:
+    needs: resolve
+    if: needs.resolve.outputs.kind == 'ts'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          registry-url: https://registry.npmjs.org
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Test, typecheck and build ${{ needs.resolve.outputs.package }}
+        run: |
+          npm run typecheck -w "${{ needs.resolve.outputs.worker }}"
+          npm test -w "${{ needs.resolve.outputs.worker }}"
+          npm run build -w "${{ needs.resolve.outputs.worker }}"
+
+      - name: Check npm token
+        id: npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::NPM_TOKEN is not configured; skipping TypeScript worker npm publish"
+          fi
+
+      - name: Publish TypeScript worker package
+        if: steps.npm.outputs.enabled == 'true'
+        run: ./publish-npm.sh "${{ needs.resolve.outputs.worker }}"
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -55,6 +55,12 @@ npm install -g @niq.run/hello-worker
 npm install -g @niq.run/lark-worker
 ```
 
+Install the Go workspace worker from npm (platform binary included):
+
+```sh
+npm install -g @nick-run/workspace-go
+```
+
 Install the interface worker from npm:
 
 ```sh
@@ -189,6 +195,22 @@ Out-of-process workers share launch plumbing via `@niq.run/worker-sdk`:
   `NIQ_WORKER_CREDENTIAL`) into bus connection params.
 - `runWorkerApp(main)` — run the app body, log + set `exitCode = 1` on failure.
 
+## Release
+
+One path-qualified tag publishes exactly one package via
+`.github/workflows/release.yml`:
+
+- **TypeScript worker** — tag `ts/<worker>/vX.Y.Z` (e.g. `ts/hello/v0.3.2`,
+  `ts/codex/v0.1.3`): checks that `ts/<worker>/package.json` matches the tag,
+  tests/builds that workspace, and publishes only that npm package.
+- **Go worker** — tag `go/<worker>/vX.Y.Z` (e.g. `go/workspace/v0.1.0`): builds
+  the `niq-<worker>` binaries, creates the GitHub Release at the tag (macOS,
+  Linux, Windows on amd64/arm64 plus `checksums.txt`), and publishes the Go
+  worker's npm packages (main + per-platform optional packages).
+
+The tag's path names the package explicitly, so same-version packages never
+collide. See [`releases/README.md`](releases/README.md) for cutting a release
+and the optional release-notes files.
 
 ## Related
 

@@ -39,7 +39,13 @@ If the ACL is tightened, the worker needs at least publish `request.*`,
 
 ## Run
 
-From the `go/workspace` directory:
+Install the npm package (a thin launcher plus the platform binary package):
+
+```sh
+npm install -g @nick-run/workspace-go
+```
+
+Or build from source. From the `go/workspace` directory:
 
 ```sh
 make build          # -> go/bin/niq-workspace
@@ -63,6 +69,9 @@ NIQ_WORKER_ID=ws-laptop \
 NIQ_WORKER_CREDENTIAL=niq1... \
 ./bin/niq-workspace --mount /Users/me/work --approver user
 ```
+
+Release archives for macOS, Linux and Windows (amd64/arm64) are attached to
+each GitHub Release; see [`releases/README.md`](../../../releases/README.md).
 
 Or save the connect block to a file and pass `--connect-file block.txt`
 (env-style `KEY=VALUE` block or JSON). Precedence is flags > env >

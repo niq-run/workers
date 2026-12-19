@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Generate and publish the niq-workspace binary npm packages from a
+# goreleaser dist/ directory.
+#
+# Usage: ./go/workspace/npm/publish-npm.sh <version> <dist-dir> [--dry-run]
+#
+# Layout produced:
+#   <dist>/npm/@nick-run/workspace-go-<os>-<arch>/  platform subpackages
+#   <dist>/npm/workspace-go/                         main package
+#
+# goreleaser archives are named niq-workspace_<os>_<arch>.tar.gz / .zip.
+
+set -euo pipefail
+
+VERSION="${1:?usage: publish-npm.sh <version> <dist-dir> [--dry-run]}"
+DIST="${2:?usage: publish-npm.sh <version> <dist-dir> [--dry-run]}"
+DRY_RUN="${3:-}"
+
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+NPM_DIR="${ROOT}/go/workspace/npm"
+OUT="${DIST}/npm"
+
+os_map() {
+  case "$1" in
+    darwin) echo darwin ;;
+    linux)  echo linux ;;
+    windows) echo win32 ;;
+    *) echo "" ;;
+  esac
+}
+arch_map() {
+  case "$1" in
+    amd64) echo x64 ;;
+    arm64) echo arm64 ;;
+    *) echo "" ;;
+  esac
+}
+
+rm -rf "${OUT}"
+mkdir -p "${OUT}"
+
+# 1. Platform subpackages from goreleaser archives.
+found=0
+for archive in "${DIST}"/niq-workspace_*_*.tar.gz "${DIST}"/niq-workspace_*_*.zip; do
+  [ -e "$archive" ] || continue
+  found=$((found + 1))
+  base="$(basename "$archive")"
+  # niq-workspace_darwin_arm64.tar.gz -> goos=darwin goarch=arm64
+  goos="$(echo "$base" | cut -d_ -f2)"
+  goarch="$(echo "$base" | cut -d_ -f3)"
+  goarch="${goarch%%.*}"
+  nos="$(os_map "$goos")"
+  narch="$(arch_map "$goarch")"
+  if [ -z "$nos" ] || [ -z "$narch" ]; then
+    echo "skip unsupported: $base"
+    continue
+  fi
+
+  pkgdir="${OUT}/@nick-run/workspace-go-${nos}-${narch}"
+  mkdir -p "${pkgdir}/bin"
+  if [[ "$base" == *.zip ]]; then
+    unzip -j -o "$archive" 'niq-workspace.exe' -d "${pkgdir}/bin/" >/dev/null
+  else
+    tar -xzf "$archive" -C "${pkgdir}/bin/" niq-workspace
+  fi
+  chmod +x "${pkgdir}/bin/"*
+
+  cat > "${pkgdir}/package.json" <<EOF
+{
+  "name": "@nick-run/workspace-go-${nos}-${narch}",
+  "version": "${VERSION}",
+  "description": "niq-workspace binary for ${nos}-${narch}",
+  "license": "MIT",
+  "os": ["${nos}"],
+  "cpu": ["${narch}"],
+  "files": ["bin/"]
+}
+EOF
+done
+
+if [ "${found}" -eq 0 ]; then
+  echo "no niq-workspace archives found in ${DIST}" >&2
+  exit 1
+fi
+
+# 2. Main package: copy npm/ and stamp version + matching optionalDeps.
+mkdir -p "${OUT}/workspace-go/bin"
+cp "${NPM_DIR}/bin/"* "${OUT}/workspace-go/bin/"
+chmod +x "${OUT}/workspace-go/bin/"*
+cp "${NPM_DIR}/README.md" "${OUT}/workspace-go/README.md"
+cp "${ROOT}/LICENSE" "${OUT}/workspace-go/LICENSE"
+
+node - "${VERSION}" "${OUT}" "${ROOT}" <<'EOF'
+const [version, out, root] = process.argv.slice(2);
+const fs = require('fs');
+const pkg = JSON.parse(fs.readFileSync(`${root}/go/workspace/npm/package.json`, 'utf8'));
+pkg.version = version;
+for (const dep of Object.keys(pkg.optionalDependencies || {})) {
+  pkg.optionalDependencies[dep] = version;
+}
+fs.writeFileSync(`${out}/workspace-go/package.json`, JSON.stringify(pkg, null, 2) + '\n');
+EOF
+
+echo "Generated npm packages under ${OUT}:"
+find "${OUT}" -name package.json -maxdepth 3 | sort
+
+if [ "$DRY_RUN" = "--dry-run" ]; then
+  echo "(dry run, not publishing)"
+  exit 0
+fi
+
+REGISTRY="https://registry.npmjs.org"
+
+# published "<name>@<version>" → 0 if that exact version already exists on the
+# registry, so re-runs (CI retries, tag re-pushes) skip instead of failing with
+# EPUBLISHALREADY.
+published() {
+  npm view "$1" version --registry="$REGISTRY" >/dev/null 2>&1
+}
+
+for pkgjson in "${OUT}"/@nick-run/*/package.json "${OUT}"/workspace-go/package.json; do
+  dir="$(dirname "$pkgjson")"
+  name="$(cd "$dir" && node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).name")"
+  ver="$(cd "$dir" && node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"
+  if published "${name}@${ver}"; then
+    echo "skip ${name}@${ver} (already published)"
+    continue
+  fi
+  echo "publishing ${name}@${ver}"
+  (cd "$dir" && npm publish --access public --registry="$REGISTRY")
+done
+
+echo "done."

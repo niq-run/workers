@@ -1,0 +1,56 @@
+version: 2
+
+project_name: niq-workspace
+
+builds:
+  - id: niq-workspace
+    dir: ./go
+    main: ./workspace/cmd
+    binary: niq-workspace
+    env:
+      - CGO_ENABLED=0
+    # The release tag is path-qualified (go/workspace/vX.Y.Z), so goreleaser's
+    # tag-derived {{ .Version }} is not used. The release workflow passes the
+    # semver in NIQ_VERSION; snapshot builds need it too:
+    #   NIQ_VERSION=0.1.0 goreleaser release --snapshot --clean \
+    #     --config go/workspace/.goreleaser.yaml
+    ldflags:
+      - -s -w -X main.version={{ .Env.NIQ_VERSION }}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: niq-workspace
+    ids: [niq-workspace]
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - LICENSE
+      - src: go/workspace/README.md
+        dst: README.md
+    name_template: >-
+      niq-workspace_{{ .Os }}_{{ .Arch }}{{ if .Arm }}v{{ .Arm }}{{ end }}
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^chore:"
+      - "^test:"
+      - "^release:"
+
+release:
+  github:
+    owner: niq-run
+    name: workers

@@ -1,0 +1,27 @@
+{
+  "name": "@nick-run/workspace-go",
+  "version": "0.0.0",
+  "description": "First-party remote workspace worker for niq (niq-workspace binary)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/niq-run/workers.git"
+  },
+  "bin": {
+    "niq-workspace": "./bin/niq-workspace.js"
+  },
+  "files": [
+    "bin/"
+  ],
+  "optionalDependencies": {
+    "@nick-run/workspace-go-darwin-arm64": "0.0.0",
+    "@nick-run/workspace-go-darwin-x64": "0.0.0",
+    "@nick-run/workspace-go-linux-arm64": "0.0.0",
+    "@nick-run/workspace-go-linux-x64": "0.0.0",
+    "@nick-run/workspace-go-win32-arm64": "0.0.0",
+    "@nick-run/workspace-go-win32-x64": "0.0.0"
+  },
+  "engines": {
+    "node": ">=14"
+  }
+}
