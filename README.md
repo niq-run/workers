@@ -11,26 +11,27 @@ Each worker is an **independent project** (own package, own launcher).
 
 In niq, a **Worker** is the single extension concept: an actor-like unit that
 holds its own state and communicates only by sending and reacting to messages
-over an event bus. Every worker in this repo is such a unit: TypeScript workers
-use the TypeScript SDK and live at the repo root; Go workers live under `go/`
-and import the niq core module directly. Both connect to the bus over the same
-HTTP + SSE protocol.
+over an event bus. Every worker in this repo is such a unit: TypeScript workers use the TypeScript
+SDK and live under `ts/`; Go workers live under `go/` and import the niq core
+module directly. Both connect to the bus over the same HTTP + SSE protocol.
 
 ## Repository layout
 
-TypeScript workers are flat, one directory per worker; Go workers share one Go
+TypeScript workers share the npm workspace under `ts/`; Go workers share the Go
 module under `go/`:
 
 ```
 workers/
-├── package.json       # npm workspace root — an entry exists for each worker below
-├── tsconfig.base.json
-├── hello/             # @niq.run/hello-worker     — reference example (bin: niq-hello)
-├── interface/         # @niq.run/interface-worker — generic interface worker, CLI + MCP (bin: niq-interface)
-├── lark/              # @niq.run/lark-worker      — Feishu WebSocket bridge (bin: niq-lark)
-├── msp/               # @niq.run/msp-worker       — MSP world bridge (bin: niq-msp)
-├── codex/             # @niq.run/codex-worker     — Codex coding-agent bridge (bin: niq-codex)
-├── pi/                # @niq.run/pi-worker        — Pi coding-agent bridge (bin: niq-pi)
+├── ts/                # TypeScript workers (npm workspaces)
+│   ├── package.json   #   npm workspace root — an entry exists for each worker below
+│   ├── package-lock.json
+│   ├── tsconfig.base.json
+│   ├── hello/         #   @niq.run/hello-worker     — reference example (bin: niq-hello)
+│   ├── interface/     #   @niq.run/interface-worker — generic interface worker, CLI + MCP (bin: niq-interface)
+│   ├── lark/          #   @niq.run/lark-worker      — Feishu WebSocket bridge (bin: niq-lark)
+│   ├── msp/           #   @niq.run/msp-worker       — MSP world bridge (bin: niq-msp)
+│   ├── codex/         #   @niq.run/codex-worker     — Codex coding-agent bridge (bin: niq-codex)
+│   └── pi/            #   @niq.run/pi-worker        — Pi coding-agent bridge (bin: niq-pi)
 └── go/                # Go workers module (github.com/niq-run/workers/go)
     └── workspace/     #   first-party remote workspace worker (bin: niq-workspace)
 ```
@@ -69,6 +70,7 @@ npm install -g @niq.run/interface-worker
 from this checkout.
 
 ```sh
+cd ts
 npm ci -w msp
 npm install -g ./msp --install-links
 ```
@@ -76,6 +78,7 @@ npm install -g ./msp --install-links
 Or build any worker from this checkout:
 
 ```sh
+cd ts
 npm ci -w interface
 npm install -g ./interface --install-links
 ```
@@ -105,7 +108,7 @@ and its skill, then dial a niq bus:
 
 ```sh
 git clone https://github.com/niq-run/workers.git
-cd workers
+cd workers/ts
 npm ci -w interface
 npm install -g ./interface --install-links
 niq-interface skill install
@@ -117,8 +120,8 @@ niq-interface say "hello" --target reason.0 --source 11
 ```
 
 The skill is also readable without installing:
-[`interface/skills/niq-interface/SKILL.md`](interface/skills/niq-interface/SKILL.md).
-Full details: [`interface/README.md`](interface/README.md).
+[`ts/interface/skills/niq-interface/SKILL.md`](ts/interface/skills/niq-interface/SKILL.md).
+Full details: [`ts/interface/README.md`](ts/interface/README.md).
 
 Sends are directed only and there is no implicit target: if the id is unknown,
 the agent must ask the user. In many projects the main reason worker is named
@@ -126,8 +129,8 @@ the agent must ask the user. In many projects the main reason worker is named
 
 ## Add a worker
 
-`hello/` is the canonical example: copy it, rename the package, and replace the
-capabilities. Its guide — [`hello/README.md`](hello/README.md) — walks through the
+`ts/hello/` is the canonical example: copy it, rename the package, and replace
+the capabilities. Its guide — [`ts/hello/README.md`](ts/hello/README.md) — walks through the
 file layout, the lifecycle contract, the extension registry, replies, presence,
 config layering, tests and packaging, and ends with a copy-and-rename checklist.
 
@@ -144,8 +147,8 @@ In short, a worker is a small package:
 4. `package.json` with `bin`, plus a `tsconfig.json` extending
    `../tsconfig.base.json`.
 
-Then register the package in the root `workspaces` array and run `npm test`,
-`npm run typecheck` and `npm run build` from the repo root.
+Then register the package in `ts/package.json`'s `workspaces` array and run
+`npm test`, `npm run typecheck` and `npm run build` from `ts/`.
 
 Every worker is the same thing: a `BaseWorker` — identity, tools, replies,
 presence, and the bus loop with `request` / `onEvent`. A worker whose job is a
@@ -156,9 +159,10 @@ plain `BaseWorker`. `hello` is the smallest example; `lark` shows the seam.
 
 ## Development
 
-TypeScript workspaces:
+TypeScript workspaces (from `ts/`):
 
 ```sh
+cd ts
 npm install        # one npm workspace per worker
 npm run typecheck
 npm test           # vitest (each workspace)
@@ -184,7 +188,7 @@ Workers resolve `@niq.run/worker-sdk` from npm. When `start.ts` relies on a
 release`) so the published version carries it; until then the local
 `typecheck` will report the un-exported helpers. To verify against an
 unpublished SDK locally, point `@niq.run/worker-sdk` in the worker's
-`package.json` at `file:../../niq/sdk/ts`.
+`ts/<worker>/package.json` at `file:../../../niq/sdk/ts`.
 
 ## SDK CLI helpers used by `start.ts`
 

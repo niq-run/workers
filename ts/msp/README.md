@@ -35,7 +35,7 @@ The package is not published to npm yet — install it from this repository:
 
 ```sh
 git clone https://github.com/niq-run/workers.git
-cd workers
+cd workers/ts
 npm ci -w msp
 npm install -g ./msp --install-links
 ```

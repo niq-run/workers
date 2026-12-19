@@ -125,7 +125,7 @@ From this repository:
 
 ```sh
 git clone https://github.com/niq-run/workers.git
-cd workers
+cd workers/ts
 npm ci -w interface                  # deps + `prepare` builds interface/dist
 npm install -g ./interface --install-links
 ```

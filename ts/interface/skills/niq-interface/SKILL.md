@@ -51,7 +51,7 @@ is:
    Or from the repository:
 
    ```sh
-   # from the repository root
+   # from the repository's ts/ directory
    npm ci -w interface
    npm install -g ./interface --install-links
    ```
@@ -63,7 +63,7 @@ is:
    export PATH="$PWD/node_modules/.bin:$PATH"
    ```
 
-   (or run `node interface/dist/start.js` in place of `niq-interface`).
+   (or run `node interface/dist/start.js` from `ts/` in place of `niq-interface`).
 2. A reachable niq bus and a **remote (dial-in) worker identity**. In the niq
    WebUI create a worker with remote placement; it shows the connect info as a
    `NIQ_*` env block and as an interface-worker JSON config (both copyable, the

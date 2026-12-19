@@ -317,9 +317,9 @@ What to assert in a new worker:
    events, schemas and handlers. Keep `registerReadme` / `registerCapabilityNotes`.
 4. Rewrite `src/worker.test.ts` for your events — keep the fake-bus helper.
 5. Update `src/start.ts` flags and this README's tables.
-6. Add the directory to the root `workspaces` array in `package.json`.
-7. `npm install`, then `npm run typecheck`, `npm test`, `npm run build` from the
-   repo root.
+6. Add the directory to the `workspaces` array in `ts/package.json`.
+7. `npm install`, then `npm run typecheck`, `npm test`, `npm run build` from
+   `ts/`.
 
 ## 11. Where to go next
 
