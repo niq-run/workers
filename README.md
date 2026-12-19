@@ -11,13 +11,15 @@ Each worker is an **independent project** (own package, own launcher).
 
 In niq, a **Worker** is the single extension concept: an actor-like unit that
 holds its own state and communicates only by sending and reacting to messages
-over an event bus. Every worker in this repo is such a unit, implemented in
-TypeScript and connecting to the bus over the bus protocol (HTTP + SSE) with the
-TypeScript SDK.
+over an event bus. Every worker in this repo is such a unit: TypeScript workers
+use the TypeScript SDK and live at the repo root; Go workers live under `go/`
+and import the niq core module directly. Both connect to the bus over the same
+HTTP + SSE protocol.
 
 ## Repository layout
 
-Flat, one directory per worker:
+TypeScript workers are flat, one directory per worker; Go workers share one Go
+module under `go/`:
 
 ```
 workers/
@@ -28,18 +30,23 @@ workers/
 ├── lark/              # @niq.run/lark-worker      — Feishu WebSocket bridge (bin: niq-lark)
 ├── msp/               # @niq.run/msp-worker       — MSP world bridge (bin: niq-msp)
 ├── codex/             # @niq.run/codex-worker     — Codex coding-agent bridge (bin: niq-codex)
-└── pi/                # @niq.run/pi-worker        — Pi coding-agent bridge (bin: niq-pi)
+├── pi/                # @niq.run/pi-worker        — Pi coding-agent bridge (bin: niq-pi)
+└── go/                # Go workers module (github.com/niq-run/workers/go)
+    └── workspace/     #   first-party remote workspace worker (bin: niq-workspace)
 ```
 
-- Each worker is an independent npm package with its own `bin`, e.g.
+- Each TypeScript worker is an independent npm package with its own `bin`, e.g.
   `niq-hello`, `niq-lark`. The `bin` targets a compiled app entry
   (`dist/start.js`, built from `src/start.ts`), so each worker runs as a
   standalone app with one command — the MCP-server style.
-- Workers depend on the **`@niq.run/worker-sdk` npm package** (published from the
-  [niq core repo](https://github.com/niq-run/niq), under `niq/sdk/ts`). The
-  `start.ts` entrypoints reuse the SDK's CLI helpers (`parseCliArgs`,
-  `busConnFromArgs`, `runWorkerApp`) so connection bootstrap and arg parsing
-  aren't re-implemented per worker.
+- TypeScript workers depend on the **`@niq.run/worker-sdk` npm package**
+  (published from the [niq core repo](https://github.com/niq-run/niq), under
+  `niq/sdk/ts`). The `start.ts` entrypoints reuse the SDK's CLI helpers
+  (`parseCliArgs`, `busConnFromArgs`, `runWorkerApp`) so connection bootstrap
+  and arg parsing aren't re-implemented per worker.
+- The Go module (`go/`) depends on `github.com/niq-run/niq` and reuses the
+  built-in worker implementations from core, so its binaries stay in lockstep
+  with the in-process workers. Build with Go 1.26+.
 
 ## Install
 
@@ -89,6 +96,7 @@ import { LarkWorker, larkConfigFromEnv } from "@niq.run/lark-worker";
 | `@niq.run/msp-worker` | `niq-msp` | MSP world bridge: joins an MSP world through the vendored MSP TypeScript SDK, serves `msp.nodes` / `msp.call` / `msp.publish` / `msp.manifest` to niq, exposes `niq_call` / `niq_send` to MSP peers, and forwards inbound MSP signals as niq events |
 | `@niq.run/codex-worker` | `niq-codex` | Codex coding-agent bridge: drives OpenAI Codex threads through `@openai/codex-sdk` — `codex.session.new` / `codex.session.resume` / `codex.prompt` / `codex.status` / `codex.abort`, streaming summarized turn events as `codex.event` |
 | `@niq.run/pi-worker` | `niq-pi` | Pi coding-agent bridge: embeds `@earendil-works/pi-coding-agent` in-process — `pi.session.new` / `pi.session.resume` / `pi.prompt` / `pi.steer` / `pi.follow-up` / `pi.abort` / `pi.status`, streaming summarized session events as `pi.event` |
+| `go/workspace` (Go) | `niq-workspace` | First-party standalone remote workspace worker: imports niq's built-in `core/workers/workspace` and `core/kit/wsbackend` unchanged, runs as an independent Go process, and dials a niq gateway bus with an issued credential. Same tools, schemas, `skills`, mount/mode/approver controls and boundary-approval flow as the in-process workspace worker; durable declaration and state live under its state directory. See [`go/workspace/README.md`](go/workspace/README.md) |
 
 ## Agent bootstrap: interface worker from a repo URL
 
@@ -148,12 +156,28 @@ plain `BaseWorker`. `hello` is the smallest example; `lark` shows the seam.
 
 ## Development
 
+TypeScript workspaces:
+
 ```sh
 npm install        # one npm workspace per worker
 npm run typecheck
 npm test           # vitest (each workspace)
 npm run build      # tsc -> dist/
 ```
+
+Go workers (from `go/`):
+
+```sh
+cd go
+go test ./...
+go vet ./...
+go build -o bin/niq-workspace ./workspace/cmd
+```
+
+Go workers depend on the released `github.com/niq-run/niq` module (bump it to
+pick up built-in worker changes). To verify against a local niq checkout before
+a release, use `go mod edit -replace github.com/niq-run/niq=../../niq` or a
+`go.work` file.
 
 Workers resolve `@niq.run/worker-sdk` from npm. When `start.ts` relies on a
 **new** SDK feature, publish the SDK first (from `niq/sdk/ts`, `npm run
