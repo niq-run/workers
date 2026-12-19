@@ -1,5 +1,5 @@
 {
-  "name": "@niq.run/workspace-go",
+  "name": "@niq.run/workspace-worker",
   "version": "0.0.0",
   "description": "First-party remote workspace worker for niq (niq-workspace binary)",
   "license": "MIT",
@@ -14,12 +14,12 @@
     "bin/"
   ],
   "optionalDependencies": {
-    "@niq.run/workspace-go-darwin-arm64": "0.0.0",
-    "@niq.run/workspace-go-darwin-x64": "0.0.0",
-    "@niq.run/workspace-go-linux-arm64": "0.0.0",
-    "@niq.run/workspace-go-linux-x64": "0.0.0",
-    "@niq.run/workspace-go-win32-arm64": "0.0.0",
-    "@niq.run/workspace-go-win32-x64": "0.0.0"
+    "@niq.run/workspace-worker-darwin-arm64": "0.0.0",
+    "@niq.run/workspace-worker-darwin-x64": "0.0.0",
+    "@niq.run/workspace-worker-linux-arm64": "0.0.0",
+    "@niq.run/workspace-worker-linux-x64": "0.0.0",
+    "@niq.run/workspace-worker-win32-arm64": "0.0.0",
+    "@niq.run/workspace-worker-win32-x64": "0.0.0"
   },
   "engines": {
     "node": ">=14"

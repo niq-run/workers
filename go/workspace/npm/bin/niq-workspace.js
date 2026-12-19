@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // niq-workspace launcher: forwards to the platform binary installed as an
-// optional dependency (@niq.run/workspace-go-<os>-<arch>).
+// optional dependency (@niq.run/workspace-worker-<os>-<arch>).
 
 'use strict';
 
@@ -24,11 +24,11 @@ if (!pkgOs || !pkgArch) {
 
 let subpkg;
 try {
-  subpkg = require.resolve(`@niq.run/workspace-go-${pkgOs}-${pkgArch}/package.json`);
+  subpkg = require.resolve(`@niq.run/workspace-worker-${pkgOs}-${pkgArch}/package.json`);
 } catch (e) {
   console.error(
-    `niq-workspace: binary package @niq.run/workspace-go-${pkgOs}-${pkgArch} is not installed.\n` +
-    'Try reinstalling with:\n\n  npm install @niq.run/workspace-go --force\n'
+    `niq-workspace: binary package @niq.run/workspace-worker-${pkgOs}-${pkgArch} is not installed.\n` +
+    'Try reinstalling with:\n\n  npm install @niq.run/workspace-worker --force\n'
   );
   process.exit(1);
 }

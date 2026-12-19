@@ -5,8 +5,8 @@
 # Usage: ./go/workspace/npm/publish-npm.sh <version> <dist-dir> [--dry-run]
 #
 # Layout produced:
-#   <dist>/npm/@niq.run/workspace-go-<os>-<arch>/  platform subpackages
-#   <dist>/npm/workspace-go/                         main package
+#   <dist>/npm/@niq.run/workspace-worker-<os>-<arch>/  platform subpackages
+#   <dist>/npm/workspace-worker/                         main package
 #
 # goreleaser archives are named niq-workspace_<os>_<arch>.tar.gz / .zip.
 
@@ -56,7 +56,7 @@ for archive in "${DIST}"/niq-workspace_*_*.tar.gz "${DIST}"/niq-workspace_*_*.zi
     continue
   fi
 
-  pkgdir="${OUT}/@niq.run/workspace-go-${nos}-${narch}"
+  pkgdir="${OUT}/@niq.run/workspace-worker-${nos}-${narch}"
   mkdir -p "${pkgdir}/bin"
   if [[ "$base" == *.zip ]]; then
     unzip -j -o "$archive" 'niq-workspace.exe' -d "${pkgdir}/bin/" >/dev/null
@@ -67,7 +67,7 @@ for archive in "${DIST}"/niq-workspace_*_*.tar.gz "${DIST}"/niq-workspace_*_*.zi
 
   cat > "${pkgdir}/package.json" <<EOF
 {
-  "name": "@niq.run/workspace-go-${nos}-${narch}",
+  "name": "@niq.run/workspace-worker-${nos}-${narch}",
   "version": "${VERSION}",
   "description": "niq-workspace binary for ${nos}-${narch}",
   "license": "MIT",
@@ -84,11 +84,11 @@ if [ "${found}" -eq 0 ]; then
 fi
 
 # 2. Main package: copy npm/ and stamp version + matching optionalDeps.
-mkdir -p "${OUT}/workspace-go/bin"
-cp "${NPM_DIR}/bin/"* "${OUT}/workspace-go/bin/"
-chmod +x "${OUT}/workspace-go/bin/"*
-cp "${NPM_DIR}/README.md" "${OUT}/workspace-go/README.md"
-cp "${ROOT}/LICENSE" "${OUT}/workspace-go/LICENSE"
+mkdir -p "${OUT}/workspace-worker/bin"
+cp "${NPM_DIR}/bin/"* "${OUT}/workspace-worker/bin/"
+chmod +x "${OUT}/workspace-worker/bin/"*
+cp "${NPM_DIR}/README.md" "${OUT}/workspace-worker/README.md"
+cp "${ROOT}/LICENSE" "${OUT}/workspace-worker/LICENSE"
 
 node - "${VERSION}" "${OUT}" "${ROOT}" <<'EOF'
 const [version, out, root] = process.argv.slice(2);
@@ -98,7 +98,7 @@ pkg.version = version;
 for (const dep of Object.keys(pkg.optionalDependencies || {})) {
   pkg.optionalDependencies[dep] = version;
 }
-fs.writeFileSync(`${out}/workspace-go/package.json`, JSON.stringify(pkg, null, 2) + '\n');
+fs.writeFileSync(`${out}/workspace-worker/package.json`, JSON.stringify(pkg, null, 2) + '\n');
 EOF
 
 echo "Generated npm packages under ${OUT}:"
@@ -118,7 +118,7 @@ published() {
   npm view "$1" version --registry="$REGISTRY" >/dev/null 2>&1
 }
 
-for pkgjson in "${OUT}"/@niq.run/*/package.json "${OUT}"/workspace-go/package.json; do
+for pkgjson in "${OUT}"/@niq.run/*/package.json "${OUT}"/workspace-worker/package.json; do
   dir="$(dirname "$pkgjson")"
   name="$(cd "$dir" && node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).name")"
   ver="$(cd "$dir" && node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"

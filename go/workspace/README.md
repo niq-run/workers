@@ -42,7 +42,7 @@ If the ACL is tightened, the worker needs at least publish `request.*`,
 Install the npm package (a thin launcher plus the platform binary package):
 
 ```sh
-npm install -g @niq.run/workspace-go
+npm install -g @niq.run/workspace-worker
 ```
 
 Or build from source. From the `go/workspace` directory:
