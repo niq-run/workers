@@ -8,7 +8,7 @@
     "url": "git+https://github.com/niq-run/workers.git"
   },
   "bin": {
-    "niq-workspace": "./bin/niq-workspace.js"
+    "niq-workspace": "bin/niq-workspace.js"
   },
   "files": [
     "bin/"
