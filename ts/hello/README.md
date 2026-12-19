@@ -330,8 +330,7 @@ bus loop (`start()` serves; `request()` asks a peer and awaits its reply;
 - A worker with a domain of its own (timers, search, a queue…) — extend this one.
 - A seam to an outside world (a chat platform, a protocol, an agent SDK) — still
   a `BaseWorker`; keep the outward half in a class of its own and hold it from
-  the assembly: [`lark`](../lark), [`msp`](../msp), [`codex`](../codex),
-  [`pi`](../pi).
+  the assembly: [`lark`](../lark), [`codex`](../codex), [`pi`](../pi).
 - A one-shot client, not a service — use `InterfaceSession` (see
   [`interface`](../interface)), which dials, sends, requests, streams and closes
   without announcing presence.

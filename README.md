@@ -29,7 +29,6 @@ workers/
 │   ├── hello/         #   @niq.run/hello-worker     — reference example (bin: niq-hello)
 │   ├── interface/     #   @niq.run/interface-worker — generic interface worker, CLI + MCP (bin: niq-interface)
 │   ├── lark/          #   @niq.run/lark-worker      — Feishu WebSocket bridge (bin: niq-lark)
-│   ├── msp/           #   @niq.run/msp-worker       — MSP world bridge (bin: niq-msp)
 │   ├── codex/         #   @niq.run/codex-worker     — Codex coding-agent bridge (bin: niq-codex)
 │   └── pi/            #   @niq.run/pi-worker        — Pi coding-agent bridge (bin: niq-pi)
 └── go/                # Go workers module (github.com/niq-run/workers/go)
@@ -66,15 +65,6 @@ npm install -g @niq.run/interface-worker
 > points here. Installing the old name still works for one release (bin
 > `niq-agent`).
 
-`@niq.run/msp-worker` is not on npm yet (its MSP SDK is vendored): install it
-from this checkout.
-
-```sh
-cd ts
-npm ci -w msp
-npm install -g ./msp --install-links
-```
-
 Or build any worker from this checkout:
 
 ```sh
@@ -96,7 +86,6 @@ import { LarkWorker, larkConfigFromEnv } from "@niq.run/lark-worker";
 | `@niq.run/hello-worker` | `niq-hello` | **Reference example — start here to build a worker.** A complete, small worker that demonstrates every part of the contract: state, two tool-shaped extensions (text reply + object reply), a declared broadcast, `worker.readme` / `worker.help`, flag > env > default config, graceful shutdown, and fake-bus tests |
 | `@niq.run/interface-worker` | `niq-interface` | Generic out-of-process interface worker: CLI and stdio MCP (one-shot, or persistent with an in-memory inbox for send-then-poll). Dials a niq bus from a multi-source credential file matching the WebUI's remote-worker connect block, sends directed events, requests a reply, streams events. The remote counterpart of the built-in interface worker; ships a companion agent skill (`niq-interface skill install`) |
 | `@niq.run/lark-worker` | `niq-lark` | Feishu long-connection bridge: connects to Lark over WebSocket and forwards inbound messages to a reason worker, selected per-chat via a persistent routing map (per-chat → default → fallback), pushing the reason reply (its `send_message` → `worker.input`) back to the Feishu chat |
-| `@niq.run/msp-worker` | `niq-msp` | MSP world bridge: joins an MSP world through the vendored MSP TypeScript SDK, serves `msp.nodes` / `msp.call` / `msp.publish` / `msp.manifest` to niq, exposes `niq_call` / `niq_send` to MSP peers, and forwards inbound MSP signals as niq events |
 | `@niq.run/codex-worker` | `niq-codex` | Codex coding-agent bridge: drives OpenAI Codex threads through `@openai/codex-sdk` — `codex.session.new` / `codex.session.resume` / `codex.prompt` / `codex.status` / `codex.abort`, streaming summarized turn events as `codex.event` |
 | `@niq.run/pi-worker` | `niq-pi` | Pi coding-agent bridge: embeds `@earendil-works/pi-coding-agent` in-process — `pi.session.new` / `pi.session.resume` / `pi.prompt` / `pi.steer` / `pi.follow-up` / `pi.abort` / `pi.status`, streaming summarized session events as `pi.event` |
 | `go/workspace` (Go) | `niq-workspace` | First-party standalone remote workspace worker: imports niq's built-in `core/workers/workspace` and `core/kit/wsbackend` unchanged, runs as an independent Go process, and dials a niq gateway bus with an issued credential. Same tools, schemas, `skills`, mount/mode/approver controls and boundary-approval flow as the in-process workspace worker; durable declaration and state live under its state directory. See [`go/workspace/README.md`](go/workspace/README.md) |
@@ -153,7 +142,7 @@ Then register the package in `ts/package.json`'s `workspaces` array and run
 Every worker is the same thing: a `BaseWorker` — identity, tools, replies,
 presence, and the bus loop with `request` / `onEvent`. A worker whose job is a
 **seam to an outside world** (a chat platform, a protocol, a local harness) keeps
-the outward half in its own class (`lark`, `msp`, `codex`, `pi` under
+the outward half in its own class (`lark`, `codex`, `pi` under
 `src/backend.ts`) and holds it from the assembly; the worker itself is still a
 plain `BaseWorker`. `hello` is the smallest example; `lark` shows the seam.
 

@@ -55,12 +55,11 @@ driven from a shell or from an MCP client.
 |---|---|---|
 | WebUI | a human in a browser | Go `core/workers/webui` (a `BaseWorker`) |
 | [`lark`](../lark) | Feishu | `BaseWorker` + a Feishu backend |
-| [`msp`](../msp) | an MSP world | `BaseWorker` + an MSP backend |
 | **this package** | **whatever process drives it** | **`InterfaceSession`** |
 | [`hello`](../hello) | nothing (it is a domain) | `BaseWorker` |
 
-`lark` and `msp` bridge a *fixed* external product, so they keep that product in
-a backend class. This package has no product behind it — the outside world is the
+`lark` bridges a *fixed* external product, so it keeps that product in a
+backend class. This package has no product behind it — the outside world is the
 process invoking it — which is why it can carry several forms.
 
 ### Stateless vs stateful seam
