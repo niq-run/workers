@@ -58,7 +58,7 @@ npm install -g @niq.run/lark-worker
 Install the Go workspace worker from npm (platform binary included):
 
 ```sh
-npm install -g @nick-run/workspace-go
+npm install -g @niq.run/workspace-go
 ```
 
 Install the interface worker from npm:

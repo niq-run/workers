@@ -1,4 +1,4 @@
-# @nick-run/workspace-go
+# @niq.run/workspace-go
 
 First-party remote **workspace worker** for [niq](https://github.com/niq-run/niq).
 
@@ -8,18 +8,18 @@ dependencies:
 
 | Package | Contents |
 |---|---|
-| `@nick-run/workspace-go` | launcher shim (this package) |
-| `@nick-run/workspace-go-darwin-arm64` | macOS Apple Silicon binary |
-| `@nick-run/workspace-go-darwin-x64` | macOS Intel binary |
-| `@nick-run/workspace-go-linux-arm64` | Linux ARM64 binary |
-| `@nick-run/workspace-go-linux-x64` | Linux x64 binary |
-| `@nick-run/workspace-go-win32-arm64` | Windows ARM64 binary |
-| `@nick-run/workspace-go-win32-x64` | Windows x64 binary |
+| `@niq.run/workspace-go` | launcher shim (this package) |
+| `@niq.run/workspace-go-darwin-arm64` | macOS Apple Silicon binary |
+| `@niq.run/workspace-go-darwin-x64` | macOS Intel binary |
+| `@niq.run/workspace-go-linux-arm64` | Linux ARM64 binary |
+| `@niq.run/workspace-go-linux-x64` | Linux x64 binary |
+| `@niq.run/workspace-go-win32-arm64` | Windows ARM64 binary |
+| `@niq.run/workspace-go-win32-x64` | Windows x64 binary |
 
 ## Install
 
 ```sh
-npm install -g @nick-run/workspace-go
+npm install -g @niq.run/workspace-go
 ```
 
 ## Run

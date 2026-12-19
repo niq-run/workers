@@ -5,7 +5,7 @@
 # Usage: ./go/workspace/npm/publish-npm.sh <version> <dist-dir> [--dry-run]
 #
 # Layout produced:
-#   <dist>/npm/@nick-run/workspace-go-<os>-<arch>/  platform subpackages
+#   <dist>/npm/@niq.run/workspace-go-<os>-<arch>/  platform subpackages
 #   <dist>/npm/workspace-go/                         main package
 #
 # goreleaser archives are named niq-workspace_<os>_<arch>.tar.gz / .zip.
@@ -56,7 +56,7 @@ for archive in "${DIST}"/niq-workspace_*_*.tar.gz "${DIST}"/niq-workspace_*_*.zi
     continue
   fi
 
-  pkgdir="${OUT}/@nick-run/workspace-go-${nos}-${narch}"
+  pkgdir="${OUT}/@niq.run/workspace-go-${nos}-${narch}"
   mkdir -p "${pkgdir}/bin"
   if [[ "$base" == *.zip ]]; then
     unzip -j -o "$archive" 'niq-workspace.exe' -d "${pkgdir}/bin/" >/dev/null
@@ -67,7 +67,7 @@ for archive in "${DIST}"/niq-workspace_*_*.tar.gz "${DIST}"/niq-workspace_*_*.zi
 
   cat > "${pkgdir}/package.json" <<EOF
 {
-  "name": "@nick-run/workspace-go-${nos}-${narch}",
+  "name": "@niq.run/workspace-go-${nos}-${narch}",
   "version": "${VERSION}",
   "description": "niq-workspace binary for ${nos}-${narch}",
   "license": "MIT",
@@ -118,7 +118,7 @@ published() {
   npm view "$1" version --registry="$REGISTRY" >/dev/null 2>&1
 }
 
-for pkgjson in "${OUT}"/@nick-run/*/package.json "${OUT}"/workspace-go/package.json; do
+for pkgjson in "${OUT}"/@niq.run/*/package.json "${OUT}"/workspace-go/package.json; do
   dir="$(dirname "$pkgjson")"
   name="$(cd "$dir" && node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).name")"
   ver="$(cd "$dir" && node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")"

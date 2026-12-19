@@ -61,8 +61,7 @@ version disagree, or if the tag names an unknown package.
 
 Already-published exact npm versions are skipped, so re-running a failed job or
 re-pushing a tag is safe. The workflow needs the repository secret `NPM_TOKEN`
-with publish permission for the npm scopes used by the released packages
-(`@nick-run` for the Go workspace worker, `@niq.run` for the TypeScript workers;
-the built-in `GITHUB_TOKEN` creates the GitHub Release). When `NPM_TOKEN` is not
+with publish permission for the `@niq.run` npm scope (the built-in
+`GITHUB_TOKEN` creates the GitHub Release). When `NPM_TOKEN` is not
 configured, the workflow still builds/creates the Go GitHub Release and skips
 the npm publish steps with a notice.
