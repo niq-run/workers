@@ -64,10 +64,20 @@ type Config struct {
 	ConfigPath string
 }
 
+// RunHooks are optional observers used by the daemon lifecycle. Foreground
+// Run leaves them nil.
+type RunHooks struct {
+	OnConnStatus func(ConnStatus)
+}
+
 // Run dials the remote bus and serves the workspace worker until ctx is
 // cancelled or startup fails. On shutdown it stops the worker, writes a final
 // state snapshot, and closes the bus connection.
 func Run(ctx context.Context, cfg Config) error {
+	return runWithHooks(ctx, cfg, RunHooks{})
+}
+
+func runWithHooks(ctx context.Context, cfg Config, hooks RunHooks) error {
 	if strings.TrimSpace(cfg.WorkerID) == "" {
 		return errors.New("workspaceworker: worker id is required")
 	}
@@ -121,6 +131,9 @@ func Run(ctx context.Context, cfg Config) error {
 	var checkpointer *Checkpointer
 
 	conn := NewConn(cfg.BusURL, cfg.WorkerID, cfg.Credential)
+	if hooks.OnConnStatus != nil {
+		conn.SetOnStatus(hooks.OnConnStatus)
+	}
 
 	w := coreworkspace.New(coreworkspace.Config{
 		ID:       cfg.WorkerID,

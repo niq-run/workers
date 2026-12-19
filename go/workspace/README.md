@@ -58,6 +58,51 @@ make install        # symlink into $PREFIX (default ~/.local/bin)
 make run ARGS="--help"
 ```
 
+### Interactive TUI + background daemon
+
+Run `niq-workspace` with no arguments to open its TUI:
+
+```sh
+niq-workspace
+```
+
+- **First run** shows a setup form. Paste the gateway connect block (the
+  three-line `NIQ_BUS_URL` / `NIQ_WORKER_ID` / `NIQ_WORKER_CREDENTIAL` block)
+  into any field, set the mount directory, and press enter on Approver to
+  connect. The profile is saved at
+  `~/.niq/state/workspace-worker/profile.json` (mode `0600`, because it holds
+  the credential). Only one remote is supported for now.
+- Submitting starts the worker as a **detached background process** and opens
+  the dashboard showing connection state, PID/uptime, bus URL, worker id,
+  mounts, mode, approver and the recent worker log.
+- Keys: `q` detach (leaves the daemon running), `r` restart, `s` stop,
+  `c` reconfigure. `Ctrl-C` also detaches. Closing the terminal does not stop
+  the daemon.
+- On later launches the TUI attaches to the saved profile and automatically
+  starts the daemon if it is not already running.
+
+Non-interactive lifecycle commands:
+
+```sh
+niq-workspace status [--json]  # daemon + connection + workspace summary
+niq-workspace start [flags]    # save flags/env as profile and start in background
+niq-workspace stop             # stop background daemon gracefully
+niq-workspace restart          # stop + start using saved profile
+niq-workspace run [flags]      # foreground server/supervisor mode (old behavior)
+```
+
+The daemon writes:
+
+- `<state-dir>/worker.json` — PID, connection state, last error, reconnect count
+- `<state-dir>/worker.log` — daemon log
+- `<state-dir>/config.json` — durable mounts/approver declaration
+- `<state-dir>/state.json` — durable mode/parked approvals snapshot
+
+`niq-workspace run` keeps the old foreground flag interface for systemd or a
+supervisor: `--bus-url`, `--worker-id`, `--credential`, `--connect-file`,
+`--mount`, `--approver`, `--mode`, `--state-dir`, `--config`. Running with legacy
+root flags (for example `niq-workspace --bus-url ...`) is treated as `run`.
+
 Or build directly:
 
 ```sh
@@ -67,7 +112,7 @@ go build -o bin/niq-workspace ./workspace/cmd
 NIQ_BUS_URL=http://192.168.1.10:9527/p/demo/bus \
 NIQ_WORKER_ID=ws-laptop \
 NIQ_WORKER_CREDENTIAL=niq1... \
-./bin/niq-workspace --mount /Users/me/work --approver user
+./bin/niq-workspace run --mount /Users/me/work --approver user
 ```
 
 Release archives for macOS, Linux and Windows (amd64/arm64) are attached to
@@ -129,13 +174,18 @@ private; TLS/VPN belongs in front of the gateway just as for any remote client.
 
 | File | Responsibility |
 |---|---|
-| `conn.go` | reconnecting `WorkerSideChannel` (SSE transport, backoff, presence hook) |
+| `conn.go` | reconnecting `WorkerSideChannel` (SSE transport, backoff, presence hook, status snapshots) |
 | `declaration.go` | atomic `config.json` declaration store + merge-patch semantics |
 | `state.go` | atomic `state.json` snapshot store + serialized checkpointer |
+| `profile.go` | single-remote profile (`profile.json`, 0600) and path helpers |
+| `runtime.go` | daemon `worker.json` status record, log tail, `StatusReport` |
+| `daemon.go` | detached daemon start/stop/restart, hidden `_daemon` entry, `status`/`start`/`stop`/`restart` |
+| `tui.go` | interactive alternate-screen TUI: first-run setup form and live dashboard |
+| `proc_unix.go` / `proc_windows.go` | detach/terminate/liveness platform shims |
 | `worker.go` | `Run`: assemble backend + workspace worker + stores, wire reconnect/restore/shutdown |
-| `cli.go` | CLI/env/connect-file parsing, defaults, help |
+| `cli.go` | command dispatch, CLI/env/connect-file parsing, defaults, help |
 | `cmd/main.go` | `niq-workspace` binary entry point (signals, exit code) |
-| `*_test.go` | config/state/CLI unit tests plus full HTTP+SSE integration tests (tools, mounts, mode, approval, restart persistence, bad credential) |
+| `*_test.go` | config/state/CLI/profile/status/TUI/daemon tests plus full HTTP+SSE integration tests |
 
 ## Parity notes
 

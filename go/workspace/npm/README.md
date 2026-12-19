@@ -25,13 +25,25 @@ npm install -g @niq.run/workspace-worker
 ## Run
 
 Create a `workspace` worker with `unmanaged-process` placement in a niq
-project, then pass the connect block to `niq-workspace`:
+project. Then simply run:
+
+```sh
+niq-workspace
+```
+
+On first run the TUI asks for the connect block (`NIQ_BUS_URL`,
+`NIQ_WORKER_ID`, `NIQ_WORKER_CREDENTIAL`) and mount directory, saves a profile,
+and starts the worker as a detached background daemon. `q` detaches from the
+TUI while the daemon keeps running; `niq-workspace status`, `stop`, `restart`
+manage it later.
+
+For foreground/service mode:
 
 ```sh
 NIQ_BUS_URL=http://<gateway>:9527/p/<project>/bus \
 NIQ_WORKER_ID=<worker-id> \
 NIQ_WORKER_CREDENTIAL=<issued-token> \
-niq-workspace --mount /path/to/workspace --approver user
+niq-workspace run --mount /path/to/workspace --approver user
 ```
 
 See [`go/workspace/README.md`](https://github.com/niq-run/workers/blob/main/go/workspace/README.md)

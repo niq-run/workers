@@ -1,6 +1,6 @@
 GO      ?= go
 PKG     := ./cmd
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION ?= $(shell git describe --tags --match "go/workspace/v*" --always --dirty 2>/dev/null | sed "s@^go/workspace/v@@" || echo dev)
 
 # Shared build output under go/bin (ignored by the repo's .gitignore).
 BIN_DIR ?= ../bin

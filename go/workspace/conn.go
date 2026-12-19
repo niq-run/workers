@@ -23,6 +23,14 @@ import (
 // The credential is a bus token minted by the gateway for this worker's
 // identity. Every reconnect re-presents it; the bus is the authority on what
 // the identity may publish and receive.
+// ConnStatus is a snapshot of the transport state for status/UIs.
+type ConnStatus struct {
+	Connected     bool
+	LastConnected time.Time
+	LastError     string
+	Reconnects    int
+}
+
 type Conn struct {
 	busURL     string
 	workerID   string
@@ -33,6 +41,8 @@ type Conn struct {
 	mu          sync.RWMutex
 	active      *httptrans.WorkerSide
 	onReconnect func()
+	onStatus    func(ConnStatus)
+	status      ConnStatus
 	runCancel   context.CancelFunc
 	done        chan struct{}
 	started     bool
@@ -56,6 +66,48 @@ func (c *Conn) SetOnReconnect(fn func()) {
 	c.mu.Lock()
 	c.onReconnect = fn
 	c.mu.Unlock()
+}
+
+// SetOnStatus installs a callback for every transport state transition. It is
+// invoked without the Conn lock held, so it may do file I/O (the daemon writes
+// worker.json from here).
+func (c *Conn) SetOnStatus(fn func(ConnStatus)) {
+	c.mu.Lock()
+	c.onStatus = fn
+	c.mu.Unlock()
+}
+
+// Status returns the current transport state.
+func (c *Conn) Status() ConnStatus {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.status
+}
+
+func (c *Conn) emitStatus() {
+	c.mu.RLock()
+	fn := c.onStatus
+	st := c.status
+	c.mu.RUnlock()
+	if fn != nil {
+		fn(st)
+	}
+}
+
+func (c *Conn) setConnected(connected bool, errText string, reconnected bool) {
+	c.mu.Lock()
+	c.status.Connected = connected
+	if connected {
+		c.status.LastConnected = time.Now()
+		c.status.LastError = ""
+		if reconnected {
+			c.status.Reconnects++
+		}
+	} else if errText != "" {
+		c.status.LastError = errText
+	}
+	c.mu.Unlock()
+	c.emitStatus()
 }
 
 // ID implements corebus.WorkerSideChannel.
@@ -88,9 +140,13 @@ func (c *Conn) Start(ctx context.Context) error {
 	c.started = true
 	c.runCancel = cancel
 	c.active = ws
+	c.status.Connected = true
+	c.status.LastConnected = time.Now()
+	c.status.LastError = ""
 	c.done = make(chan struct{})
 	c.mu.Unlock()
 
+	c.emitStatus()
 	go c.pump(runCtx, ws, ch)
 	return nil
 }
@@ -140,6 +196,7 @@ func (c *Conn) pump(runCtx context.Context, ws *httptrans.WorkerSide, ch <-chan 
 		if runCtx.Err() != nil {
 			return
 		}
+		c.setConnected(false, "bus stream closed", false)
 
 		// Reconnect with backoff: 1s, 2s, ... capped at 30s.
 		delay := time.Second
@@ -156,6 +213,7 @@ func (c *Conn) pump(runCtx context.Context, ws *httptrans.WorkerSide, ch <-chan 
 			next, nextCh, err := c.dial(runCtx)
 			if err != nil {
 				log.Printf("[workspaceworker] %s: reconnect failed: %v", c.workerID, err)
+				c.setConnected(false, err.Error(), false)
 				delay *= 2
 				if delay > maxDelay {
 					delay = maxDelay
@@ -168,6 +226,7 @@ func (c *Conn) pump(runCtx context.Context, ws *httptrans.WorkerSide, ch <-chan 
 			fn := c.onReconnect
 			c.mu.Unlock()
 			log.Printf("[workspaceworker] %s: reconnected to %s", c.workerID, c.busURL)
+			c.setConnected(true, "", true)
 			if fn != nil {
 				fn()
 			}

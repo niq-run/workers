@@ -36,9 +36,46 @@ type resolvedOptions struct {
 	cfg Config
 }
 
-// RunCLI parses args/env, prints help/version to stdout/stderr, and runs the
-// worker until ctx is cancelled. A help/version request returns nil.
+// RunCLI is the niq-workspace command dispatcher.
+//
+// Bare `niq-workspace` opens the interactive TUI (which manages the background
+// daemon); `run` is the foreground service mode; `start`/`status`/`stop`/
+// `restart` drive the background daemon; flags at the root remain a
+// backwards-compatible alias for `run`.
 func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer, version string) error {
+	if len(args) > 0 {
+		switch args[0] {
+		case "help", "--help", "-h":
+			fmt.Fprint(stdout, usageText())
+			return nil
+		case "version", "--version", "-v":
+			fmt.Fprintf(stdout, "niq-workspace %s\n", version)
+			return nil
+		case "status", "s":
+			return runStatus(args[1:], stdout)
+		case "stop":
+			return runStop(stdout)
+		case "restart":
+			return runRestart(ctx, stdout, stderr)
+		case "start", "up":
+			return runStart(ctx, args[1:], stdout, stderr)
+		case "run":
+			return runForeground(ctx, args[1:], stdout)
+		case "tui":
+			return runTUI(ctx, stdout, stderr, version)
+		case "_daemon":
+			return runDaemon(ctx, args[1:], stderr)
+		}
+	}
+	if len(args) == 0 {
+		return runTUI(ctx, stdout, stderr, version)
+	}
+	// Legacy root flags (`niq-workspace --bus-url ...`) keep running the worker
+	// in the foreground, so existing supervisors/unit files keep working.
+	return runForeground(ctx, args, stdout)
+}
+
+func runForeground(ctx context.Context, args []string, stdout io.Writer) error {
 	opts, action, err := ParseOptions(args, os.LookupEnv)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -51,7 +88,7 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer, versio
 		fmt.Fprint(stdout, usageText())
 		return nil
 	case "version":
-		fmt.Fprintf(stdout, "niq-workspace %s\n", version)
+		fmt.Fprintln(stdout, "niq-workspace")
 		return nil
 	}
 	return Run(ctx, opts.cfg)
@@ -289,15 +326,27 @@ func parseConnectFile(path string) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read connect file %s: %w", path, err)
 	}
-	text := strings.TrimSpace(string(data))
+	vals, err := parseConnectText(string(data))
+	if err != nil {
+		return nil, fmt.Errorf("connect file %s: %w", path, err)
+	}
+	return vals, nil
+}
+
+// parseConnectText parses the WebUI's env-style connect block
+// (NIQ_BUS_URL=... / NIQ_WORKER_ID=... / NIQ_WORKER_CREDENTIAL=...) or a JSON
+// object with those fields. Unknown lines/keys are ignored, so a pasted block
+// with its `# type=...` comment parses cleanly.
+func parseConnectText(text string) (map[string]string, error) {
+	text = strings.TrimSpace(text)
 	if text == "" {
-		return nil, fmt.Errorf("connect file %s is empty", path)
+		return nil, fmt.Errorf("connect block is empty")
 	}
 	vals := map[string]string{}
 	if strings.HasPrefix(text, "{") {
 		var raw map[string]any
 		if err := json.Unmarshal([]byte(text), &raw); err != nil {
-			return nil, fmt.Errorf("connect file %s: %w", path, err)
+			return nil, err
 		}
 		aliases := map[string]string{
 			"bus_url": EnvBusURL, "url": EnvBusURL, EnvBusURL: EnvBusURL,
@@ -322,11 +371,10 @@ func parseConnectFile(path string) (map[string]string, error) {
 		}
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
-			return nil, fmt.Errorf("connect file %s:%d: expected KEY=VALUE", path, i+1)
+			return nil, fmt.Errorf("line %d: expected KEY=VALUE", i+1)
 		}
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
-		// Tolerate shell-style quotes around values.
 		v = strings.Trim(v, `"'`)
 		switch k {
 		case EnvBusURL, EnvWorkerID, EnvWorkerCred:
@@ -339,15 +387,7 @@ func parseConnectFile(path string) (map[string]string, error) {
 }
 
 func defaultStateDirFor(workerID string) string {
-	root := ""
-	if v := strings.TrimSpace(os.Getenv(EnvHome)); v != "" {
-		root = expandHome(v)
-	} else if home, err := os.UserHomeDir(); err == nil {
-		root = filepath.Join(home, ".niq")
-	} else {
-		root = ".niq"
-	}
-	return filepath.Join(root, "state", "workspace-worker", dirName(workerID))
+	return filepath.Join(workspaceRoot(), dirName(workerID))
 }
 
 func absPath(p string) (string, error) {
@@ -359,7 +399,7 @@ func absPath(p string) (string, error) {
 }
 
 func usageText() string {
-	return `usage: niq-workspace [flags]
+	return `usage: niq-workspace [command] [flags]
 
 Run niq's built-in workspace worker as a standalone remote process and connect
 it to a niq gateway bus with an issued credential. All workspace capabilities
@@ -367,31 +407,44 @@ it to a niq gateway bus with an issued credential. All workspace capabilities
 mode.set, approver.set, approval.decision, worker.readme/discover) are the same
 code as the in-process workspace worker.
 
-Connection (flags override env; env overrides --connect-file):
-  --bus-url <url>         bus URL, e.g. http://<gateway>:9527/p/<project>/bus
-                          (else $` + EnvBusURL + `)
-  --worker-id <id>        bus identity (else $` + EnvWorkerID + `)
-  --credential <token>    bus credential (else $` + EnvWorkerCred + `)
-  --connect-file <path>   read the env block or JSON file the gateway gives
+Commands:
+  niq-workspace                 open the interactive TUI (starts/attaches to the
+                                background worker; first run configures it)
+  niq-workspace start [flags]   start the background worker from saved profile,
+                                or save flags/env as the profile and start it
+  niq-workspace status [--json] show worker/daemon connection status
+  niq-workspace stop            stop the background worker
+  niq-workspace restart         restart the background worker
+  niq-workspace run [flags]     run in the foreground (service/supervisor mode)
+  niq-workspace --help          print this help
+  niq-workspace --version       print version
+
+Connection flags (used by run, start, or legacy foreground invocation):
+  --bus-url <url>               bus URL, e.g. http://<gateway>:9527/p/<project>/bus
+                                (else $` + EnvBusURL + `)
+  --worker-id <id>              bus identity (else $` + EnvWorkerID + `)
+  --credential <token>          bus credential (else $` + EnvWorkerCred + `)
+  --connect-file <path>         read the env block or JSON file the gateway gives
 
 Workspace declaration (initial values, used only when no config file exists):
-  --mount <dir>           mount directory; repeat for multiple mounts
-                          (else $` + EnvMounts + ` as JSON array or comma-separated)
-  --approver <id>         approval role; "" disables approvals
-                          (else $` + EnvApprover + `; default: user)
-  --mode <readwrite|readonly>
-                          initial mode when no state snapshot exists
-                          (else $` + EnvMode + `; default: readwrite)
+  --mount <dir>                 mount directory; repeat for multiple mounts
+                                (else $` + EnvMounts + ` as JSON array or comma-separated)
+  --approver <id>               approval role; "" disables approvals
+                                (else $` + EnvApprover + `; default: user)
+  --mode <readwrite|readonly>   initial mode when no state snapshot exists
+                                (else $` + EnvMode + `; default: readwrite)
 
 Persistence:
-  --state-dir <dir>       state directory for state.json and config.json
-                          (else $` + EnvStateDir + `; default: $` + EnvHome + `/state/workspace-worker/<id>)
-  --config <path>         declaration file override
-                          (else $` + EnvConfig + `; default: <state-dir>/config.json)
+  --state-dir <dir>             state directory for state.json, config.json,
+                                worker.json and worker.log
+                                (else $` + EnvStateDir + `; default: $` + EnvHome + `/state/workspace-worker/<id>)
+  --config <path>               declaration file override
+                                (else $` + EnvConfig + `; default: <state-dir>/config.json)
 
-Other:
-  --help, -h              print this help
-  --version               print version
+The TUI configures one remote (profile saved at <workspace-root>/profile.json,
+mode 0600 because it holds the credential); multi-remote is not supported yet.
+Closing the TUI with q or Ctrl-C leaves the background worker running. Use
+` + "`niq-workspace stop`" + ` to stop it.
 
 The declaration file is the single durable home of mounts and the approver:
 runtime mount.add / mount.remove / approver.set patch it, and later starts use
