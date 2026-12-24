@@ -1,7 +1,7 @@
 {
   "name": "@niq.run/interface-worker",
   "version": "0.4.2",
-  "description": "The generic out-of-process interface worker for niq — exposes the bus to a local harness as a CLI and as MCP tools (one-shot per call, or persistent with an in-memory inbox for send-then-poll). Credentials come from a local multi-source file matching the WebUI's remote-worker connect block.",
+  "description": "The generic out-of-process interface worker for niq — exposes the bus to a local harness as a CLI and as MCP tools (one-shot per call, or persistent with an in-memory inbox for send-then-poll). Credentials come from per-instance worker.json files under ~/.niq/workers/interface-worker/ matching the WebUI's remote-worker connect block.",
   "type": "module",
   "main": "./dist/cli.js",
   "types": "./dist/cli.d.ts",

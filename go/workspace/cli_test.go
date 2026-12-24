@@ -173,6 +173,75 @@ func TestRunCLIHelpAndVersion(t *testing.T) {
 	}
 }
 
+func TestInstanceLayoutAndResolution(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(EnvHome, home)
+	t.Setenv(EnvInstance, "")
+	t.Setenv(EnvStateDir, "")
+
+	// Default flags/env path: instances/<worker-id> with worker.json + config.json.
+	opts, _, err := ParseOptions([]string{
+		"--bus-url", "http://gw/p/demo/bus",
+		"--worker-id", "ws-default",
+		"--credential", "cred",
+	}, envLookup(map[string]string{}))
+	if err != nil {
+		t.Fatalf("ParseOptions: %v", err)
+	}
+	wantDir := filepath.Join(home, "workers", "workspace-worker", "instances", "ws-default")
+	if opts.cfg.StateDir != wantDir {
+		t.Fatalf("StateDir = %q, want %q", opts.cfg.StateDir, wantDir)
+	}
+	if opts.cfg.ConfigPath != filepath.Join(wantDir, "config.json") {
+		t.Fatalf("ConfigPath = %q", opts.cfg.ConfigPath)
+	}
+
+	// Nothing configured yet.
+	if _, _, _, ok, err := resolveInstance("", nil); err != nil || ok {
+		t.Fatalf("empty resolveInstance ok=%v err=%v", ok, err)
+	}
+
+	// One instance auto-selects; two require an explicit choice.
+	mk := func(name string) {
+		dir := instanceDirFor(name)
+		if err := SaveProfile(workerFilePath(dir), Profile{
+			Version: 1, Type: WorkerType,
+			BusURL: "http://gw/p/demo/bus", WorkerID: name, Credential: "cred",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("alpha")
+	name, dir, file, ok, err := resolveInstance("", nil)
+	if err != nil || !ok || name != "alpha" || dir != instanceDirFor("alpha") || file != workerFilePath(dir) {
+		t.Fatalf("single resolve = %q %q %q %v %v", name, dir, file, ok, err)
+	}
+	mk("beta")
+	if _, _, _, _, err := resolveInstance("", nil); err == nil || !strings.Contains(err.Error(), "alpha") || !strings.Contains(err.Error(), "beta") {
+		t.Fatalf("multiple resolve error = %v", err)
+	}
+	name, _, _, ok, err = resolveInstance("beta", nil)
+	if err != nil || !ok || name != "beta" {
+		t.Fatalf("explicit resolve = %q %v %v", name, ok, err)
+	}
+	// Environment selection and NIQ_STATE_DIR direct instance directory.
+	name, _, _, ok, err = resolveInstance("", envLookup(map[string]string{EnvInstance: "alpha"}))
+	if err != nil || !ok || name != "alpha" {
+		t.Fatalf("env resolve = %q %v %v", name, ok, err)
+	}
+	custom := instanceDirFor("custom")
+	if err := SaveProfile(workerFilePath(custom), Profile{
+		Version: 1, Type: WorkerType,
+		BusURL: "http://gw/p/demo/bus", WorkerID: "custom", Credential: "cred",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, dir, _, ok, err = resolveInstance("", envLookup(map[string]string{EnvStateDir: custom}))
+	if err != nil || !ok || dir != custom {
+		t.Fatalf("state-dir resolve = %q %v %v", dir, ok, err)
+	}
+}
+
 func TestNormalizeMountsExpandsHomeAndCleans(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	got := NormalizeMounts([]string{"~/work", " rel/path ", ""})

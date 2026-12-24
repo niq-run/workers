@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -215,6 +215,72 @@ describe("config file", () => {
     const loaded = loadConfig(path, true);
     expect(() => removeSource(loaded.config, "nope")).toThrow(/does not exist/);
     expect(loaded.config.sources.a).toBeDefined();
+  });
+});
+
+describe("directory store", () => {
+  it("stores one worker.json per instance and removes deleted ones", () => {
+    const root = mkdtempSync(join(tmpdir(), "niq-interface-store-"));
+    temps.push(root);
+    const config = emptyConfig();
+    upsertSource(config, "home", {
+      bus_url: "http://localhost:7801",
+      worker_id: "dev.cli",
+      credential: "secret",
+      type: "agent",
+    });
+    upsertSource(config, "work", {
+      bus_url: "http://work:7801/p/demo/bus",
+      worker_id: "dev.work",
+      credential: "work-secret",
+    });
+    config.default_source = "work";
+    saveConfig(root, config);
+
+    const homeFile = join(root, "instances", "home", "worker.json");
+    expect(JSON.parse(readFileSync(homeFile, "utf8"))).toEqual({
+      version: 1,
+      bus_url: "http://localhost:7801",
+      worker_id: "dev.cli",
+      credential: "secret",
+      type: "agent",
+    });
+    if (process.platform !== "win32") {
+      expect(statSync(homeFile).mode & 0o777).toBe(0o600);
+    }
+    expect(JSON.parse(readFileSync(join(root, "config.json"), "utf8"))).toEqual({
+      version: 1,
+      default_source: "work",
+    });
+
+    const loaded = loadConfig(root, true);
+    expect(loaded.exists).toBe(true);
+    expect(loaded.config.default_source).toBe("work");
+    expect(loaded.config.sources.home.worker_id).toBe("dev.cli");
+    expect(loaded.config.sources.work.bus_url).toBe("http://work:7801/p/demo/bus");
+
+    removeSource(loaded.config, "work");
+    saveConfig(root, loaded.config);
+    expect(existsSync(join(root, "instances", "work"))).toBe(false);
+    const after = loadConfig(root, true);
+    expect(Object.keys(after.config.sources)).toEqual(["home"]);
+    expect(after.config.default_source).toBeUndefined();
+  });
+
+  it("dials from a directory store", () => {
+    const root = mkdtempSync(join(tmpdir(), "niq-interface-store-"));
+    temps.push(root);
+    const config = emptyConfig();
+    upsertSource(config, "home", {
+      bus_url: "http://home:1",
+      worker_id: "id.home",
+      credential: "ch",
+    });
+    saveConfig(root, config);
+    const dial = resolveDial({ configPath: root }, {});
+    expect(dial.source).toBe("home");
+    expect(dial.busURL).toBe("http://home:1");
+    expect(dial.workerID).toBe("id.home");
   });
 });
 

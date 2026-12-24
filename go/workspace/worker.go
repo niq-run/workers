@@ -53,12 +53,13 @@ type Config struct {
 	Approver         string
 	ApproverExplicit bool
 
-	// Mode is the initial mode used only when no state snapshot exists.
-	// A restored snapshot's mode wins.
+	// Mode is the initial mode used when no config.json initial_mode and no
+	// state snapshot exist. A restored snapshot's mode wins.
 	Mode coreworkspace.Mode
 
-	// StateDir holds state.json (mode + parked approvals) and, unless
-	// ConfigPath overrides it, the declaration file config.json.
+	// StateDir is the worker instance directory: it holds worker.json,
+	// config.json (unless ConfigPath overrides it), state.json, runtime.json
+	// and worker.log.
 	StateDir string
 	// ConfigPath optionally overrides the declaration file path.
 	ConfigPath string
@@ -112,9 +113,13 @@ func runWithHooks(ctx context.Context, cfg Config, hooks RunHooks) error {
 	}
 
 	mounts := NormalizeMounts(cfg.Mounts)
-	decl, existed, err := OpenConfigStore(declPath, mounts, approver)
+	decl, existed, err := OpenConfigStore(declPath, mounts, approver, modeName(cfg.Mode))
 	if err != nil {
 		return err
+	}
+	mode := cfg.Mode
+	if existed {
+		mode = modeFromName(decl.InitialMode())
 	}
 	if existed {
 		log.Printf("[workspaceworker] %s: using persisted declaration %s (mounts=%v approver=%q)",
@@ -139,7 +144,7 @@ func runWithHooks(ctx context.Context, cfg Config, hooks RunHooks) error {
 		ID:       cfg.WorkerID,
 		Bus:      conn,
 		Backend:  backend,
-		Mode:     cfg.Mode,
+		Mode:     mode,
 		Approver: decl.Approver(),
 		PatchConfig: func(patch map[string]any) error {
 			return decl.Patch(patch)
@@ -196,10 +201,18 @@ func runWithHooks(ctx context.Context, cfg Config, hooks RunHooks) error {
 	return nil
 }
 
-// DefaultStateDir returns the default per-worker state directory:
-// $NIQ_HOME/state/workspace-worker/<worker-id>, where NIQ_HOME defaults to
-// ~/.niq. The id is encoded with helper.DirName's rule by the CLI; this helper
-// stays path-safe through the same scheme.
-func DefaultStateDir(workerID string) string {
-	return defaultStateDirFor(workerID)
+// modeName renders the core workspace mode for config.json's initial_mode.
+func modeName(mode coreworkspace.Mode) string {
+	if mode == coreworkspace.ModeReadOnly {
+		return "readonly"
+	}
+	return "readwrite"
+}
+
+// modeFromName maps config.json's initial_mode back to the core workspace mode.
+func modeFromName(name string) coreworkspace.Mode {
+	if strings.TrimSpace(name) == "readonly" {
+		return coreworkspace.ModeReadOnly
+	}
+	return coreworkspace.ModeFull
 }

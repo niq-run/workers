@@ -24,6 +24,7 @@ const (
 	EnvWorkerCred = "NIQ_WORKER_CREDENTIAL"
 	EnvStateDir   = "NIQ_STATE_DIR"
 	EnvHome       = "NIQ_HOME"
+	EnvInstance   = "NIQ_WORKER_INSTANCE"
 
 	EnvMounts   = "NIQ_WORKSPACE_MOUNTS"
 	EnvApprover = "NIQ_WORKSPACE_APPROVER"
@@ -54,9 +55,9 @@ func RunCLI(ctx context.Context, args []string, stdout, stderr io.Writer, versio
 		case "status", "s":
 			return runStatus(args[1:], stdout)
 		case "stop":
-			return runStop(stdout)
+			return runStop(args[1:], stdout)
 		case "restart":
-			return runRestart(ctx, stdout, stderr)
+			return runRestart(ctx, args[1:], stdout, stderr)
 		case "start", "up":
 			return runStart(ctx, args[1:], stdout, stderr)
 		case "run":
@@ -104,6 +105,7 @@ func ParseOptions(args []string, lookupEnv func(string) (string, bool)) (resolve
 		credential  string
 		connectFile string
 		stateDir    string
+		instance    string
 		configPath  string
 		approver    string
 		mode        string
@@ -121,8 +123,9 @@ func ParseOptions(args []string, lookupEnv func(string) (string, bool)) (resolve
 	fs.Var(&mountFlags, "mount", "initial mount directory (repeatable; used only if no declaration exists yet)")
 	fs.StringVar(&approver, "approver", "", "initial approver worker id; empty disables approvals (default user)")
 	fs.StringVar(&mode, "mode", "", "initial mode: readwrite (default) or readonly")
-	fs.StringVar(&stateDir, "state-dir", "", "state/declaration directory (default $NIQ_STATE_DIR, else $NIQ_HOME/state/workspace-worker/<id>)")
-	fs.StringVar(&configPath, "config", "", "declaration file path (default <state-dir>/config.json)")
+	fs.StringVar(&stateDir, "state-dir", "", "instance directory (default $NIQ_STATE_DIR, else $NIQ_HOME/workers/workspace-worker/instances/<id>)")
+	fs.StringVar(&instance, "instance", "", "local instance name under $NIQ_HOME/workers/workspace-worker/instances (else $"+EnvInstance+")")
+	fs.StringVar(&configPath, "config", "", "declaration file path (default <instance-dir>/config.json)")
 	fs.BoolVar(&showVersion, "version", false, "print version and exit")
 	fs.BoolVar(&showHelp, "help", false, "print this help and exit")
 	fs.BoolVar(&showHelp, "h", false, "print this help and exit")
@@ -240,7 +243,7 @@ func ParseOptions(args []string, lookupEnv func(string) (string, bool)) (resolve
 		return resolvedOptions{}, "", fmt.Errorf("invalid mode %q: use readwrite or readonly", modeName)
 	}
 
-	// 6. State dir: flag > NIQ_STATE_DIR > default.
+	// 6. Instance/state dir: flag > NIQ_STATE_DIR > named instance > worker id.
 	resolvedStateDir := ""
 	if set["state-dir"] {
 		resolvedStateDir = strings.TrimSpace(stateDir)
@@ -248,10 +251,22 @@ func ParseOptions(args []string, lookupEnv func(string) (string, bool)) (resolve
 		resolvedStateDir = strings.TrimSpace(v)
 	}
 	if resolvedStateDir == "" {
-		resolvedStateDir = DefaultStateDir(resolvedID)
+		instanceName := strings.TrimSpace(instance)
+		if !set["instance"] {
+			if v, ok := getenv(EnvInstance); ok {
+				instanceName = strings.TrimSpace(v)
+			}
+		}
+		if instanceName == "" {
+			instanceName = resolvedID
+		}
+		resolvedStateDir = instanceDirFor(instanceName)
+	}
+	if abs, err := absPath(resolvedStateDir); err == nil {
+		resolvedStateDir = abs
 	}
 
-	// 7. Declaration path: flag > NIQ_WORKSPACE_CONFIG > <state-dir>/config.json.
+	// 7. Declaration path: flag > NIQ_WORKSPACE_CONFIG > <instance-dir>/config.json.
 	resolvedConfig := ""
 	if set["config"] {
 		resolvedConfig = strings.TrimSpace(configPath)
@@ -386,10 +401,6 @@ func parseConnectText(text string) (map[string]string, error) {
 	return vals, nil
 }
 
-func defaultStateDirFor(workerID string) string {
-	return filepath.Join(workspaceRoot(), dirName(workerID))
-}
-
 func absPath(p string) (string, error) {
 	abs, err := filepath.Abs(expandHome(strings.TrimSpace(p)))
 	if err != nil {
@@ -434,22 +445,33 @@ Workspace declaration (initial values, used only when no config file exists):
   --mode <readwrite|readonly>   initial mode when no state snapshot exists
                                 (else $` + EnvMode + `; default: readwrite)
 
-Persistence:
-  --state-dir <dir>             state directory for state.json, config.json,
-                                worker.json and worker.log
-                                (else $` + EnvStateDir + `; default: $` + EnvHome + `/state/workspace-worker/<id>)
+Persistence (one directory per worker instance):
+  --instance <name>             local instance name (else $` + EnvInstance + `)
+  --state-dir <dir>             instance directory containing worker.json,
+                                config.json, state.json, runtime.json and
+                                worker.log (else $` + EnvStateDir + `; default:
+                                $` + EnvHome + `/workers/workspace-worker/instances/<id>)
   --config <path>               declaration file override
-                                (else $` + EnvConfig + `; default: <state-dir>/config.json)
+                                (else $` + EnvConfig + `; default: <instance-dir>/config.json)
 
-The TUI configures one remote (profile saved at <workspace-root>/profile.json,
-mode 0600 because it holds the credential); multi-remote is not supported yet.
-Closing the TUI with q or Ctrl-C leaves the background worker running. Use
+worker.json holds only the bus connection binding (bus_url, worker_id,
+credential, type) and is written 0600. config.json holds the durable workspace
+declaration (mounts, approver, initial_mode); state.json holds the durable
+snapshot; runtime.json is the daemon live status and worker.log its log.
+
+Without --instance / $` + EnvInstance + ` / --state-dir, the sole configured
+instance under $` + EnvHome + `/workers/workspace-worker/instances is used;
+multiple instances require an explicit choice. ` + "`--instance`" + ` names a local
+alias; the identity on the bus is (bus_url, worker_id) from worker.json.
+
+The TUI configures/starts one instance (default alias = worker id). Closing the
+TUI with q or Ctrl-C leaves the background worker running. Use
 ` + "`niq-workspace stop`" + ` to stop it.
 
-The declaration file is the single durable home of mounts and the approver:
-runtime mount.add / mount.remove / approver.set patch it, and later starts use
-it even if --mount / --approver are present. Delete the file to reseed from
-flags/env.
+The declaration file is the single durable home of mounts, approver and the
+initial mode: runtime mount.add / mount.remove / approver.set patch it, and
+later starts use it even if --mount / --approver are present. Delete the file
+to reseed from flags/env.
 `
 }
 

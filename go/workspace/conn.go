@@ -70,7 +70,7 @@ func (c *Conn) SetOnReconnect(fn func()) {
 
 // SetOnStatus installs a callback for every transport state transition. It is
 // invoked without the Conn lock held, so it may do file I/O (the daemon writes
-// worker.json from here).
+// runtime.json from here).
 func (c *Conn) SetOnStatus(fn func(ConnStatus)) {
 	c.mu.Lock()
 	c.onStatus = fn

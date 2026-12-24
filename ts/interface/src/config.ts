@@ -9,21 +9,26 @@
  *   NIQ_WORKER_CREDENTIAL=eyJ...
  *   # type=agent
  *
- * That is the exact shape {@link parseConnectBlock} imports. One file holds
- * many such sources, so one machine can reach several remote buses (or use
- * several identities on one bus — the bus keeps one live connection per
- * identity, so concurrent long-lived commands need distinct sources).
+ * That is the exact shape {@link parseConnectBlock} imports. One machine can
+ * reach several remote buses (or use several identities on one bus — the bus
+ * keeps one live connection per identity, so concurrent long-lived commands
+ * need distinct instances).
  *
- * File: `~/.niq/interface.json` by default, overridable with
- * `NIQ_INTERFACE_CONFIG` or `--config`.
+ * Store: `~/.niq/workers/interface-worker/` by default, overridable with
+ * `NIQ_INTERFACE_CONFIG` or `--config`. The default store is a directory with
+ * one instance per source:
  *
- *   {
- *     "version": 1,
- *     "default_source": "home",
- *     "sources": {
- *       "home": { "bus_url": "http://…", "worker_id": "…", "credential": "…", "type": "agent" }
- *     }
- *   }
+ *   ~/.niq/workers/interface-worker/
+ *     config.json                       # {"version":1,"default_source":"home"}
+ *     instances/<name>/worker.json      # 0600 connection binding (no secrets elsewhere)
+ *
+ * where worker.json is the same bus binding shape the other standalone worker
+ * programs use:
+ *
+ *   { "version": 1, "bus_url": "http://…", "worker_id": "…", "credential": "…", "type": "agent" }
+ *
+ * An explicit --config path pointing to a file (e.g. the legacy interface.json)
+ * still reads/writes the single multi-source JSON form.
  *
  * Resolution order for a command (explicit source > environment > default):
  *   1. `--source` / `NIQ_INTERFACE_SOURCE` — that named source, required.
@@ -39,7 +44,9 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -101,9 +108,11 @@ export interface ResolvedDial {
   warnings: string[];
 }
 
-/** The default credential file: `~/.niq/interface.json`. */
+/** The default credential store: `~/.niq/workers/interface-worker/` (NIQ_HOME relocates the root). */
 export function defaultConfigPath(): string {
-  return join(homedir(), ".niq", "interface.json");
+  const raw = process.env.NIQ_HOME?.trim();
+  const root = raw ? expandHome(raw) : join(homedir(), ".niq");
+  return join(root, "workers", "interface-worker");
 }
 
 /** Resolve the file path: flag > env > default. Expands a leading `~`. */
@@ -134,6 +143,21 @@ export function emptyConfig(): ConfigFile {
  * the `config` subcommands treat the file as required so a typo is loud.
  */
 export function loadConfig(path: string, required: boolean): LoadedConfig {
+  if (isDirectoryStore(path)) return loadDirectoryConfig(path);
+  return loadFileConfig(path, required);
+}
+
+/** Whether path names the directory store rather than a single-file config. */
+function isDirectoryStore(path: string): boolean {
+  if (path === defaultConfigPath()) return true;
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function loadFileConfig(path: string, required: boolean): LoadedConfig {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
@@ -165,6 +189,125 @@ export function loadConfig(path: string, required: boolean): LoadedConfig {
   const perm = permissionWarning(path);
   if (perm) warnings.push(perm);
   return { config: parseConfig(raw, path), exists: true, warnings };
+}
+
+const INSTANCE_NAME_RE = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * Load the per-instance directory store:
+ *
+ *   <root>/config.json                  {version, default_source?}
+ *   <root>/instances/<name>/worker.json {version?, bus_url, worker_id, credential, type?}
+ *
+ * The first load of the default store also migrates a legacy
+ * `~/.niq/interface.json` file into instances and renames the old file to
+ * `interface.json.migrated`, so existing credentials keep working.
+ */
+function loadDirectoryConfig(root: string): LoadedConfig {
+  const warnings: string[] = [];
+  const instancesDir = join(root, "instances");
+  let names: string[] = [];
+  try {
+    names = readdirSync(instancesDir, { withFileTypes: true })
+      .filter((e) => e.isDirectory())
+      .map((e) => e.name)
+      .sort();
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      throw new CliError(`cannot read ${instancesDir}: ${messageOf(err)}`, {
+        cause: err,
+      });
+    }
+  }
+
+  const sources: Record<string, BusSource> = {};
+  for (const name of names) {
+    const file = join(instancesDir, name, "worker.json");
+    let text: string;
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw new CliError(`cannot read ${file}: ${messageOf(err)}`, {
+        cause: err,
+      });
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch (err) {
+      throw new CliError(`${file} is not valid JSON: ${messageOf(err)}`, {
+        cause: err,
+      });
+    }
+    const perm = permissionWarning(file);
+    if (perm) warnings.push(perm);
+    sources[name] = parseSource(raw, `${file}: instance "${name}"`);
+  }
+
+  let defaultSource = "";
+  let metaExists = false;
+  const metaPath = join(root, "config.json");
+  try {
+    const rawMeta: unknown = JSON.parse(readFileSync(metaPath, "utf8"));
+    metaExists = true;
+    if (!isRecord(rawMeta)) {
+      throw new CliError(`${metaPath}: expected a JSON object at the top level`);
+    }
+    const def = rawMeta["default_source"];
+    if (def !== undefined && typeof def !== "string") {
+      throw new CliError(`${metaPath}: "default_source" must be a string`);
+    }
+    defaultSource = typeof def === "string" ? def.trim() : "";
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+      if (err instanceof CliError) throw err;
+      throw new CliError(`${metaPath} is not valid JSON: ${messageOf(err)}`, {
+        cause: err,
+      });
+    }
+  }
+
+  // One-time migration from the legacy single-file layout (default store only).
+  if (Object.keys(sources).length === 0 && !metaExists && root === defaultConfigPath()) {
+    const candidates = [join(dirname(dirname(root)), "interface.json")];
+    const homeLegacy = join(homedir(), ".niq", "interface.json");
+    if (!candidates.includes(homeLegacy)) candidates.push(homeLegacy);
+    const legacy = candidates.find((candidate) => existsSync(candidate));
+    if (legacy) {
+      const old = loadFileConfig(legacy, false);
+      if (Object.keys(old.config.sources).length > 0) {
+        saveDirectoryConfig(root, old.config);
+        try {
+          renameSync(legacy, `${legacy}.migrated`);
+        } catch {
+          // If the backup rename fails, the new store is still complete; the
+          // old file will simply be read only if the new store is removed.
+        }
+        warnings.push(`migrated ${legacy} to ${root}`);
+        return {
+          config: old.config,
+          exists: true,
+          warnings: [...warnings, ...old.warnings],
+        };
+      }
+    }
+  }
+
+  if (defaultSource && !sources[defaultSource]) {
+    throw new CliError(
+      `${metaPath}: default_source "${defaultSource}" does not name an instance`,
+    );
+  }
+  return {
+    config: {
+      version: 1,
+      ...(defaultSource ? { default_source: defaultSource } : {}),
+      sources,
+    },
+    exists: Object.keys(sources).length > 0 || metaExists,
+    warnings,
+  };
 }
 
 function parseConfig(raw: unknown, path: string): ConfigFile {
@@ -249,6 +392,14 @@ function stringField(
  * a real leak, so this is enforced rather than documented.
  */
 export function saveConfig(path: string, config: ConfigFile): void {
+  if (isDirectoryStore(path)) {
+    saveDirectoryConfig(path, config);
+    return;
+  }
+  saveFileConfig(path, config);
+}
+
+function saveFileConfig(path: string, config: ConfigFile): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 
   const sortedNames = Object.keys(config.sources).sort();
@@ -257,9 +408,55 @@ export function saveConfig(path: string, config: ConfigFile): void {
     ...(config.default_source ? { default_source: config.default_source } : {}),
     sources: Object.fromEntries(sortedNames.map((n) => [n, config.sources[n]])),
   };
+  writeAtomicFile(path, `${JSON.stringify(out, null, 2)}\n`);
+}
 
+/** Write one instance under the directory store. */
+function saveDirectoryConfig(root: string, config: ConfigFile): void {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const instancesDir = join(root, "instances");
+  mkdirSync(instancesDir, { recursive: true, mode: 0o700 });
+
+  const sortedNames = Object.keys(config.sources).sort();
+  for (const name of sortedNames) {
+    if (!INSTANCE_NAME_RE.test(name) || name === "." || name === "..") {
+      throw new CliError(
+        `invalid source name "${name}": use letters, digits, '.', '_' or '-'`,
+      );
+    }
+  }
+  // Removed sources delete their instance directories.
+  for (const entry of readdirSync(instancesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    if (!sortedNames.includes(entry.name)) {
+      rmSync(join(instancesDir, entry.name), { recursive: true, force: true });
+    }
+  }
+  for (const name of sortedNames) {
+    const src = config.sources[name];
+    const dir = join(instancesDir, name);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const out = {
+      version: 1,
+      bus_url: normalizeBusURL(src.bus_url),
+      worker_id: requireText(src.worker_id, "worker_id"),
+      credential: requireText(src.credential, "credential"),
+      ...(src.type?.trim() ? { type: src.type.trim() } : {}),
+    };
+    writeAtomicFile(join(dir, "worker.json"), `${JSON.stringify(out, null, 2)}\n`);
+  }
+  const meta = {
+    version: 1,
+    ...(config.default_source
+      ? { default_source: config.default_source }
+      : {}),
+  };
+  writeAtomicFile(join(root, "config.json"), `${JSON.stringify(meta, null, 2)}\n`);
+}
+
+function writeAtomicFile(path: string, text: string): void {
   const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, `${JSON.stringify(out, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(tmp, text, { mode: 0o600 });
   try {
     chmodSync(tmp, 0o600);
   } catch {

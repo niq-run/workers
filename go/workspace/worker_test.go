@@ -443,7 +443,7 @@ func TestRunRequiresConnectionFields(t *testing.T) {
 func TestOpenConfigStoreCreateAndPatch(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
-	store, existed, err := OpenConfigStore(path, []string{"/tmp/a"}, "user")
+	store, existed, err := OpenConfigStore(path, []string{"/tmp/a"}, "user", "readwrite")
 	if err != nil {
 		t.Fatalf("OpenConfigStore: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestOpenConfigStoreCreateAndPatch(t *testing.T) {
 		t.Fatalf("approver = %q, want explicit empty", got)
 	}
 	// Reload: persisted declaration wins over bootstrap values.
-	store2, existed, err := OpenConfigStore(path, []string{"/tmp/other"}, "someone")
+	store2, existed, err := OpenConfigStore(path, []string{"/tmp/other"}, "someone", "readwrite")
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}
@@ -484,7 +484,7 @@ func TestConfigStorePreservesUnknownFields(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"mounts":["/tmp/a"],"approver":"user","future_setting":{"x":1}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	store, existed, err := OpenConfigStore(path, nil, "")
+	store, existed, err := OpenConfigStore(path, nil, "", "readwrite")
 	if err != nil || !existed {
 		t.Fatalf("open: existed=%v err=%v", existed, err)
 	}
@@ -508,7 +508,7 @@ func TestConfigStorePreservesUnknownFields(t *testing.T) {
 }
 
 func TestConfigStorePatchValidationLeavesStoreUnchanged(t *testing.T) {
-	store, _, err := OpenConfigStore(filepath.Join(t.TempDir(), "config.json"), []string{"/tmp/a"}, "user")
+	store, _, err := OpenConfigStore(filepath.Join(t.TempDir(), "config.json"), []string{"/tmp/a"}, "user", "readwrite")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -17,21 +18,20 @@ import (
 
 const daemonStartTimeout = 20 * time.Second
 
-// daemonStatus writes the daemon's public worker.json as connection state
+// daemonStatus writes the daemon's public runtime.json as connection state
 // changes. All writes are serialized and atomic.
 type daemonStatus struct {
 	mu   sync.Mutex
 	info RuntimeInfo
 }
 
-func newDaemonStatus(profile *Profile, pid int) *daemonStatus {
-	stateDir := profile.StateDirOrDefault()
+func newDaemonStatus(profile *Profile, instanceDir string, pid int) *daemonStatus {
 	info := RuntimeInfo{
 		PID:      pid,
 		BusURL:   profile.BusURL,
 		WorkerID: profile.WorkerID,
-		StateDir: stateDir,
-		LogPath:  workerLogPath(stateDir),
+		StateDir: instanceDir,
+		LogPath:  workerLogPath(instanceDir),
 		Status:   ConnStarting,
 		Started:  nowRFC3339(),
 		Updated:  nowRFC3339(),
@@ -74,17 +74,17 @@ func (s *daemonStatus) fail(err error) {
 }
 
 // StartDaemon launches this executable as a detached background daemon for the
-// saved profile and waits until it reports a connected runtime record.
-func StartDaemon(profilePath string, profile *Profile) (*RuntimeInfo, error) {
+// saved worker.json and waits until it reports a connected runtime record.
+func StartDaemon(workerFile string, profile *Profile) (*RuntimeInfo, error) {
 	if err := profile.Validate(); err != nil {
 		return nil, err
 	}
-	stateDir := profile.StateDirOrDefault()
-	stateDir, err := ensureDir(stateDir)
+	instanceDir := filepath.Dir(workerFile)
+	instanceDir, err := ensureDir(instanceDir)
 	if err != nil {
 		return nil, err
 	}
-	if info, ok := readRuntime(stateDir); ok && info.Running() {
+	if info, ok := readRuntime(instanceDir); ok && info.Running() {
 		return info, nil
 	}
 
@@ -92,7 +92,7 @@ func StartDaemon(profilePath string, profile *Profile) (*RuntimeInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve executable: %w", err)
 	}
-	cmd := exec.Command(exe, "_daemon", "--profile", profilePath)
+	cmd := exec.Command(exe, "_daemon", "--worker-file", workerFile)
 	cmd.SysProcAttr = detachedProcAttr()
 	cmd.Env = os.Environ()
 	if err := cmd.Start(); err != nil {
@@ -103,17 +103,17 @@ func StartDaemon(profilePath string, profile *Profile) (*RuntimeInfo, error) {
 
 	deadline := time.Now().Add(daemonStartTimeout)
 	for {
-		if info, ok := readRuntime(stateDir); ok && info.PID == cmd.Process.Pid {
+		if info, ok := readRuntime(instanceDir); ok && info.PID == cmd.Process.Pid {
 			switch info.Status {
 			case ConnConnected:
 				return info, nil
 			case ConnError:
-				return nil, fmt.Errorf("worker failed to start: %s\n%s", info.LastError, formatLogTail(workerLogPath(stateDir), 8))
+				return nil, fmt.Errorf("worker failed to start: %s\n%s", info.LastError, formatLogTail(workerLogPath(instanceDir), 8))
 			}
 		}
 		if time.Now().After(deadline) {
 			return nil, fmt.Errorf("worker did not connect within %s; see %s:\n%s",
-				daemonStartTimeout, workerLogPath(stateDir), formatLogTail(workerLogPath(stateDir), 10))
+				daemonStartTimeout, workerLogPath(instanceDir), formatLogTail(workerLogPath(instanceDir), 10))
 		}
 		select {
 		case err := <-exited:
@@ -121,43 +121,45 @@ func StartDaemon(profilePath string, profile *Profile) (*RuntimeInfo, error) {
 				err = errors.New("worker exited")
 			}
 			return nil, fmt.Errorf("worker exited during startup: %v; see %s:\n%s",
-				err, workerLogPath(stateDir), formatLogTail(workerLogPath(stateDir), 10))
+				err, workerLogPath(instanceDir), formatLogTail(workerLogPath(instanceDir), 10))
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }
 
-// runDaemon is the hidden `_daemon --profile <path>` child entry.
+// runDaemon is the hidden `_daemon --worker-file <path>` child entry.
 func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("_daemon", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	profileFile := fs.String("profile", profilePath(), "profile path")
+	workerFile := fs.String("worker-file", "", "worker.json path")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
-	profile, ok, err := LoadProfile(*profileFile)
+	if strings.TrimSpace(*workerFile) == "" {
+		return errors.New("_daemon: --worker-file is required")
+	}
+	profile, ok, err := LoadProfile(*workerFile)
 	if err != nil {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("profile not found: %s", *profileFile)
+		return fmt.Errorf("worker file not found: %s", *workerFile)
 	}
 	if err := profile.Validate(); err != nil {
 		return err
 	}
-	stateDir := profile.StateDirOrDefault()
-	stateDir, err = ensureDir(stateDir)
+	instanceDir, err := ensureDir(filepath.Dir(*workerFile))
 	if err != nil {
 		return err
 	}
-	if old, ok := readRuntime(stateDir); ok && old.Running() && old.PID != os.Getpid() {
+	if old, ok := readRuntime(instanceDir); ok && old.Running() && old.PID != os.Getpid() {
 		return fmt.Errorf("worker is already running (pid %d)", old.PID)
 	}
 
-	logFile, err := os.OpenFile(workerLogPath(stateDir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logFile, err := os.OpenFile(workerLogPath(instanceDir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return fmt.Errorf("open worker log: %w", err)
 	}
@@ -166,31 +168,36 @@ func runDaemon(ctx context.Context, args []string, stderr io.Writer) error {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	log.Printf("[workspaceworker] %s: daemon starting (pid %d, bus %s)", profile.WorkerID, os.Getpid(), profile.BusURL)
 
-	st := newDaemonStatus(profile, os.Getpid())
-	err = runWithHooks(ctx, profile.Config(), RunHooks{OnConnStatus: st.updateConn})
+	st := newDaemonStatus(profile, instanceDir, os.Getpid())
+	cfg := Config{
+		BusURL:     profile.BusURL,
+		WorkerID:   profile.WorkerID,
+		Credential: profile.Credential,
+		StateDir:   instanceDir,
+	}
+	err = runWithHooks(ctx, cfg, RunHooks{OnConnStatus: st.updateConn})
 	if err != nil {
 		st.fail(err)
 		log.Printf("[workspaceworker] %s: daemon exiting: %v", profile.WorkerID, err)
 		return err
 	}
-	clearRuntime(stateDir, os.Getpid())
+	clearRuntime(instanceDir, os.Getpid())
 	log.Printf("[workspaceworker] %s: daemon stopped", profile.WorkerID)
 	return nil
 }
 
-// stopDaemon terminates the recorded background daemon for profile. It returns
-// whether a live daemon was stopped.
-func stopDaemon(profile *Profile) (bool, error) {
-	if profile == nil {
+// stopDaemon terminates the recorded background daemon for an instance
+// directory. It returns whether a live daemon was stopped.
+func stopDaemon(instanceDir string) (bool, error) {
+	if strings.TrimSpace(instanceDir) == "" {
 		return false, nil
 	}
-	stateDir := profile.StateDirOrDefault()
-	info, ok := readRuntime(stateDir)
+	info, ok := readRuntime(instanceDir)
 	if !ok {
 		return false, nil
 	}
 	if !info.Running() {
-		clearRuntime(stateDir, info.PID)
+		clearRuntime(instanceDir, info.PID)
 		return false, nil
 	}
 	if err := terminateProcess(info.PID); err != nil {
@@ -203,7 +210,7 @@ func stopDaemon(profile *Profile) (bool, error) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	clearRuntime(stateDir, info.PID)
+	clearRuntime(instanceDir, info.PID)
 	return true, nil
 }
 
@@ -220,6 +227,7 @@ func runStatus(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("niq-workspace status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	asJSON := fs.Bool("json", false, "Print status as JSON")
+	instanceFlag := fs.String("instance", "", "local instance name")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -229,20 +237,31 @@ func runStatus(args []string, stdout io.Writer) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
-	pPath := profilePath()
-	profile, ok, err := LoadProfile(pPath)
+	_, instanceDir, pPath, ok, err := resolveInstance(*instanceFlag, os.LookupEnv)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		if *asJSON {
-			return json.NewEncoder(stdout).Encode(collectStatus(nil, pPath))
+			return json.NewEncoder(stdout).Encode(collectStatus(nil, ""))
 		}
 		fmt.Fprintln(stdout, "niq-workspace is not configured")
 		fmt.Fprintln(stdout, "Run `niq-workspace` to open the setup TUI, or `niq-workspace start --connect-file <file>`.")
 		return nil
 	}
-	rep := collectStatus(profile, pPath)
+	profile, exists, err := LoadProfile(pPath)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if *asJSON {
+			return json.NewEncoder(stdout).Encode(collectStatus(nil, ""))
+		}
+		fmt.Fprintln(stdout, "niq-workspace is not configured")
+		fmt.Fprintln(stdout, "Run `niq-workspace` to open the setup TUI, or `niq-workspace start --connect-file <file>`.")
+		return nil
+	}
+	rep := collectStatus(profile, instanceDir)
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -294,9 +313,30 @@ func printStatusReport(w io.Writer, rep StatusReport) {
 	}
 }
 
+// parseInstanceFlag parses an optional --instance for stop/restart.
+func parseInstanceFlag(name string, args []string) (string, error) {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	instance := fs.String("instance", "", "local instance name")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return "", nil
+		}
+		return "", err
+	}
+	if fs.NArg() > 0 {
+		return "", fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	return *instance, nil
+}
+
 // runStop stops the background daemon (`stop`).
-func runStop(stdout io.Writer) error {
-	profile, ok, err := LoadProfile(profilePath())
+func runStop(args []string, stdout io.Writer) error {
+	instanceFlag, err := parseInstanceFlag("niq-workspace stop", args)
+	if err != nil {
+		return err
+	}
+	_, instanceDir, _, ok, err := resolveInstance(instanceFlag, os.LookupEnv)
 	if err != nil {
 		return err
 	}
@@ -304,7 +344,7 @@ func runStop(stdout io.Writer) error {
 		fmt.Fprintln(stdout, "niq-workspace is not configured")
 		return nil
 	}
-	stopped, err := stopDaemon(profile)
+	stopped, err := stopDaemon(instanceDir)
 	if err != nil {
 		return err
 	}
@@ -316,10 +356,10 @@ func runStop(stdout io.Writer) error {
 	return nil
 }
 
-// runStart saves a profile (when flags are given) and starts the background
+// runStart saves an instance (when flags are given) and starts the background
 // daemon (`start [connection flags]`).
 func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	pPath := profilePath()
+	var instanceDir, workerFile string
 	if len(args) > 0 {
 		opts, action, err := ParseOptions(args, os.LookupEnv)
 		if err != nil {
@@ -332,45 +372,80 @@ func runStart(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		case "version":
 			return nil
 		}
-		profile := ProfileFromConfig(opts.cfg)
-		if err := SaveProfile(pPath, profile); err != nil {
+		cfg := opts.cfg
+		instanceDir, err = ensureDir(cfg.StateDir)
+		if err != nil {
 			return err
 		}
+		workerFile = workerFilePath(instanceDir)
+		profile := ProfileFromConfig(cfg)
+		if err := SaveProfile(workerFile, profile); err != nil {
+			return err
+		}
+		approver := strings.TrimSpace(cfg.Approver)
+		if approver == "" && !cfg.ApproverExplicit {
+			approver = DefaultApprover
+		}
+		configPath := strings.TrimSpace(cfg.ConfigPath)
+		if configPath == "" {
+			configPath = configFilePath(instanceDir)
+		}
+		configPath, err = absPath(configPath)
+		if err != nil {
+			return err
+		}
+		if _, _, err := OpenConfigStore(configPath, NormalizeMounts(cfg.Mounts), approver, modeName(cfg.Mode)); err != nil {
+			return err
+		}
+	} else {
+		_, dir, file, ok, err := resolveInstance("", os.LookupEnv)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("no saved profile; run `niq-workspace` to configure one, or `niq-workspace start --connect-file <file>`")
+		}
+		instanceDir, workerFile = dir, file
 	}
-	profile, ok, err := LoadProfile(pPath)
+	profile, ok, err := LoadProfile(workerFile)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return fmt.Errorf("no saved profile; run `niq-workspace` to configure one, or `niq-workspace start --connect-file <file>`")
 	}
-	info, err := StartDaemon(pPath, profile)
-	if err != nil {
+	if _, err := StartDaemon(workerFile, profile); err != nil {
 		return err
 	}
-	rep := collectStatus(profile, pPath)
-	if info != nil {
-		_ = info
-	}
-	printStatusReport(stdout, rep)
+	printStatusReport(stdout, collectStatus(profile, instanceDir))
 	return nil
 }
 
-func runRestart(ctx context.Context, stdout, stderr io.Writer) error {
-	pPath := profilePath()
-	profile, ok, err := LoadProfile(pPath)
+func runRestart(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	instanceFlag, err := parseInstanceFlag("niq-workspace restart", args)
+	if err != nil {
+		return err
+	}
+	_, instanceDir, workerFile, ok, err := resolveInstance(instanceFlag, os.LookupEnv)
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return fmt.Errorf("niq-workspace is not configured; run `niq-workspace` first")
 	}
-	if _, err := stopDaemon(profile); err != nil {
+	profile, exists, err := LoadProfile(workerFile)
+	if err != nil {
 		return err
 	}
-	if _, err := StartDaemon(pPath, profile); err != nil {
+	if !exists {
+		return fmt.Errorf("niq-workspace is not configured; run `niq-workspace` first")
+	}
+	if _, err := stopDaemon(instanceDir); err != nil {
 		return err
 	}
-	printStatusReport(stdout, collectStatus(profile, pPath))
+	if _, err := StartDaemon(workerFile, profile); err != nil {
+		return err
+	}
+	printStatusReport(stdout, collectStatus(profile, instanceDir))
 	return nil
 }

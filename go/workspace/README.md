@@ -69,9 +69,10 @@ niq-workspace
 - **First run** shows a setup form. Paste the gateway connect block (the
   three-line `NIQ_BUS_URL` / `NIQ_WORKER_ID` / `NIQ_WORKER_CREDENTIAL` block)
   into any field, set the mount directory, and press enter on Approver to
-  connect. The profile is saved at
-  `~/.niq/state/workspace-worker/profile.json` (mode `0600`, because it holds
-  the credential). Only one remote is supported for now.
+  connect. The instance is saved under
+  `~/.niq/workers/workspace-worker/instances/<name>/` (default name = worker
+  id): `worker.json` (mode `0600`, because it holds the credential) holds only
+  the bus connection binding; `config.json` holds the workspace declaration.
 - Submitting starts the worker as a **detached background process** and opens
   the dashboard showing connection state, PID/uptime, bus URL, worker id,
   mounts, mode, approver and the recent worker log.
@@ -91,17 +92,29 @@ niq-workspace restart          # stop + start using saved profile
 niq-workspace run [flags]      # foreground server/supervisor mode (old behavior)
 ```
 
-The daemon writes:
+The daemon writes one instance directory per remote worker:
 
-- `<state-dir>/worker.json` — PID, connection state, last error, reconnect count
-- `<state-dir>/worker.log` — daemon log
-- `<state-dir>/config.json` — durable mounts/approver declaration
-- `<state-dir>/state.json` — durable mode/parked approvals snapshot
+- `<instance-dir>/worker.json` — **only** the bus connection binding: `bus_url`,
+  `worker_id`, `credential`, `type` (0600)
+- `<instance-dir>/config.json` — durable declaration: mounts, approver,
+  initial_mode
+- `<instance-dir>/state.json` — durable mode/parked approvals snapshot
+- `<instance-dir>/runtime.json` — PID, connection state, last error, reconnect
+  count (no credential)
+- `<instance-dir>/worker.log` — daemon log
+
+The default instance directory is
+`$NIQ_HOME/workers/workspace-worker/instances/<name>` (`NIQ_HOME` defaults to
+`~/.niq`). Without `--instance` / `NIQ_WORKER_INSTANCE` / `--state-dir` /
+`NIQ_STATE_DIR`, the sole configured instance is selected; multiple instances
+require naming one. `--instance` is only a local alias — the identity on the
+bus is `(bus_url, worker_id)` from `worker.json`.
 
 `niq-workspace run` keeps the old foreground flag interface for systemd or a
 supervisor: `--bus-url`, `--worker-id`, `--credential`, `--connect-file`,
-`--mount`, `--approver`, `--mode`, `--state-dir`, `--config`. Running with legacy
-root flags (for example `niq-workspace --bus-url ...`) is treated as `run`.
+`--mount`, `--approver`, `--mode`, `--instance`, `--state-dir`, `--config`.
+Running with legacy root flags (for example `niq-workspace --bus-url ...`) is
+treated as `run`.
 
 Or build directly:
 
@@ -120,8 +133,8 @@ each GitHub Release; see [`releases/README.md`](../../../releases/README.md).
 
 Or save the connect block to a file and pass `--connect-file block.txt`
 (env-style `KEY=VALUE` block or JSON). Precedence is flags > env >
-connect file. `--state-dir` / `NIQ_STATE_DIR` chooses where local state lives;
-the default is `$NIQ_HOME/state/workspace-worker/<worker-id>`.
+connect file. `--state-dir` / `NIQ_STATE_DIR` chooses the instance directory;
+the default is `$NIQ_HOME/workers/workspace-worker/instances/<worker-id>`.
 
 ```sh
 ./bin/niq-workspace --help
@@ -133,8 +146,9 @@ The split is the same as the built-in worker:
 
 | Kind | What | Where |
 |---|---|---|
-| **Declaration** | `mounts`, `approver` | `<state-dir>/config.json` (or `--config`) |
-| **State** | `mode`, parked approvals | `<state-dir>/state.json` |
+| **Connection** | `bus_url`, `worker_id`, `credential`, `type` | `<instance-dir>/worker.json` (0600) |
+| **Declaration** | `mounts`, `approver`, `initial_mode` | `<instance-dir>/config.json` (or `--config`) |
+| **State** | `mode`, parked approvals | `<instance-dir>/state.json` |
 
 The declaration plays the role of the in-process worker's `params`: it is the
 single durable home for mounts and the approver, written through the worker's
@@ -177,8 +191,8 @@ private; TLS/VPN belongs in front of the gateway just as for any remote client.
 | `conn.go` | reconnecting `WorkerSideChannel` (SSE transport, backoff, presence hook, status snapshots) |
 | `declaration.go` | atomic `config.json` declaration store + merge-patch semantics |
 | `state.go` | atomic `state.json` snapshot store + serialized checkpointer |
-| `profile.go` | single-remote profile (`profile.json`, 0600) and path helpers |
-| `runtime.go` | daemon `worker.json` status record, log tail, `StatusReport` |
+| `profile.go` | instance path helpers, `worker.json` connection binding (0600), instance selection |
+| `runtime.go` | daemon `runtime.json` status record, log tail, `StatusReport` |
 | `daemon.go` | detached daemon start/stop/restart, hidden `_daemon` entry, `status`/`start`/`stop`/`restart` |
 | `tui.go` | interactive alternate-screen TUI: first-run setup form and live dashboard |
 | `proc_unix.go` / `proc_windows.go` | detach/terminate/liveness platform shims |

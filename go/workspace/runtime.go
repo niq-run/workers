@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Connection status values written to worker.json and shown by status/TUI.
+// Connection status values written to runtime.json and shown by status/TUI.
 const (
 	ConnStarting     = "starting"
 	ConnConnected    = "connected"
@@ -19,7 +19,7 @@ const (
 )
 
 // RuntimeInfo is the daemon's public status record, stored at
-// <state-dir>/worker.json. It deliberately carries no credential.
+// <instance-dir>/runtime.json. It deliberately carries no credential.
 type RuntimeInfo struct {
 	PID           int    `json:"pid"`
 	BusURL        string `json:"bus_url"`
@@ -39,7 +39,7 @@ func (r *RuntimeInfo) Running() bool {
 	return r != nil && r.PID > 0 && processAlive(r.PID)
 }
 
-func runtimePath(stateDir string) string   { return filepath.Join(stateDir, "worker.json") }
+func runtimePath(stateDir string) string   { return filepath.Join(stateDir, "runtime.json") }
 func workerLogPath(stateDir string) string { return filepath.Join(stateDir, "worker.log") }
 
 func readRuntime(stateDir string) (*RuntimeInfo, bool) {
@@ -106,37 +106,34 @@ type StatusReport struct {
 	LogPath       string   `json:"log_path,omitempty"`
 }
 
-// collectStatus merges the saved profile, the daemon runtime record, the live
-// declaration and the state snapshot into one status view.
-func collectStatus(profile *Profile, profilePath string) StatusReport {
+// collectStatus merges the saved worker.json, the daemon runtime record, the
+// live declaration and the state snapshot into one status view.
+func collectStatus(profile *Profile, instanceDir string) StatusReport {
 	var rep StatusReport
-	rep.StateDir = ""
+	rep.StateDir = instanceDir
 	if profile == nil {
 		return rep
 	}
 	rep.Configured = true
 	rep.BusURL = profile.BusURL
 	rep.WorkerID = profile.WorkerID
-	rep.StateDir = profile.StateDirOrDefault()
-	rep.LogPath = workerLogPath(rep.StateDir)
+	rep.LogPath = workerLogPath(instanceDir)
 
-	// Declaration (mounts / approver) and state snapshot (mode).
-	if declFile, ok, err := OpenDeclarationView(filepath.Join(rep.StateDir, "config.json")); err == nil && ok && declFile != nil {
-		rep.Mounts = declFile.Mounts()
-		rep.Approver = declFile.Approver()
-	}
-	if rep.Mounts == nil {
-		rep.Mounts = NormalizeMounts(profile.Mounts)
-	}
-	if rep.Approver == "" {
-		if profile.Approver != "" || profile.ApproverExplicit {
-			rep.Approver = profile.Approver
-		} else {
-			rep.Approver = DefaultApprover
+	// Declaration (mounts / approver / initial_mode) and state snapshot (mode).
+	initialMode := "readwrite"
+	if decl, ok, err := OpenDeclarationView(filepath.Join(instanceDir, "config.json")); err == nil && ok && decl != nil {
+		rep.Mounts = decl.Mounts()
+		rep.Approver = decl.Approver()
+		if mode := decl.InitialMode(); mode != "" {
+			initialMode = mode
 		}
 	}
-	rep.Mode = "readwrite"
-	if data, err := os.ReadFile(filepath.Join(rep.StateDir, "state.json")); err == nil && len(data) > 0 {
+	if rep.Approver == "" && rep.Mounts == nil {
+		// No declaration file (e.g. a manually created worker.json).
+		rep.Approver = DefaultApprover
+	}
+	rep.Mode = initialMode
+	if data, err := os.ReadFile(filepath.Join(instanceDir, "state.json")); err == nil && len(data) > 0 {
 		var snap struct {
 			Mode string `json:"mode"`
 		}
@@ -145,7 +142,7 @@ func collectStatus(profile *Profile, profilePath string) StatusReport {
 		}
 	}
 
-	info, ok := readRuntime(rep.StateDir)
+	info, ok := readRuntime(instanceDir)
 	if !ok || !info.Running() {
 		rep.Running = false
 		rep.Connection = ConnStopped

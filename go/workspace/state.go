@@ -78,7 +78,7 @@ func ensureDir(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("resolve state dir: %w", err)
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	if err := os.MkdirAll(abs, 0o700); err != nil {
 		return "", fmt.Errorf("create state dir %s: %w", abs, err)
 	}
 	return abs, nil

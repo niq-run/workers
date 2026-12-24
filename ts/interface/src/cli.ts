@@ -1026,8 +1026,8 @@ Commands:
 Dial options (every bus command):
   --source <name>         Named source from the credential file
                           (else ${SOURCE_ENV})
-  --config <path>         Credential file (else ${CONFIG_PATH_ENV};
-                          default ~/.niq/interface.json)
+  --config <path>         Credential store or file (else ${CONFIG_PATH_ENV};
+                          default ~/.niq/workers/interface-worker)
   --bus-url <url>         Override the bus URL
   --worker-id <id>        Override the worker id
   --credential <cred>     Override the credential
@@ -1183,7 +1183,8 @@ Options:
   --inbox-size <n>        Persistent buffer size in events (default 500)
   --source <name>         Credential source pinned for the session
                           (persistent mode; also the per-call default)
-  --config <path>         Credential file (default ~/.niq/interface.json)
+  --config <path>         Credential store or file
+                          (default ~/.niq/workers/interface-worker)
 
 One identity = one live session: in persistent mode this server owns the
 identity, so a CLI command using the same source would replace its connection.

@@ -11,8 +11,8 @@ import (
 )
 
 // Declaration is the standalone worker's durable declaration: the mount set,
-// the approval role, and any unknown fields preserved verbatim for forward
-// compatibility.
+// the approval role, the initial mode used before a snapshot exists, and any
+// unknown fields preserved verbatim for forward compatibility.
 //
 // It plays the same role as the built-in workspace worker's declaration
 // (params.mounts / params.approver): it is the single durable home for
@@ -20,9 +20,10 @@ import (
 // itself treats PatchConfig as an abstract merge patch; this store owns the
 // local file.
 type Declaration struct {
-	Mounts   []string
-	Approver *string
-	extra    map[string]json.RawMessage
+	Mounts      []string
+	Approver    *string
+	InitialMode string
+	extra       map[string]json.RawMessage
 }
 
 // DefaultApprover is the workspace's default approver, matching the built-in
@@ -52,6 +53,16 @@ func decodeDeclaration(data []byte) (*Declaration, error) {
 				return nil, fmt.Errorf("declaration.approver: %w", err)
 			}
 			d.Approver = &s
+		case "initial_mode":
+			var s string
+			if err := json.Unmarshal(v, &s); err != nil {
+				return nil, fmt.Errorf("declaration.initial_mode: %w", err)
+			}
+			s = strings.TrimSpace(s)
+			if s != "" && s != "readwrite" && s != "readonly" {
+				return nil, fmt.Errorf("declaration.initial_mode: %q must be readwrite or readonly", s)
+			}
+			d.InitialMode = s
 		default:
 			d.extra[k] = v
 		}
@@ -96,6 +107,13 @@ func (d *Declaration) encode() ([]byte, error) {
 		}
 		raw["approver"] = approver
 	}
+	if d.InitialMode != "" {
+		mode, err := json.Marshal(d.InitialMode)
+		if err != nil {
+			return nil, err
+		}
+		raw["initial_mode"] = mode
+	}
 	return json.MarshalIndent(raw, "", "  ")
 }
 
@@ -117,14 +135,19 @@ type ConfigStore struct {
 }
 
 // OpenConfigStore loads path if it exists. Otherwise it creates the file from
-// initialMounts / initialApprover (the flags/env bootstrap values).
+// initialMounts / initialApprover / initialMode (the flags/env bootstrap
+// values).
 //
 // The file, once created, is the single durable declaration: later starts load
 // it and ignore bootstrap values, so a runtime mount.add / mount.remove /
 // approver.set survives restarts even if the service command carries fixed
 // flags.
-func OpenConfigStore(path string, initialMounts []string, initialApprover string) (*ConfigStore, bool, error) {
+func OpenConfigStore(path string, initialMounts []string, initialApprover, initialMode string) (*ConfigStore, bool, error) {
 	path = filepath.Clean(path)
+	initialMode = strings.TrimSpace(initialMode)
+	if initialMode == "" {
+		initialMode = "readwrite"
+	}
 	data, err := os.ReadFile(path)
 	if err == nil {
 		d, derr := decodeDeclaration(data)
@@ -141,6 +164,9 @@ func OpenConfigStore(path string, initialMounts []string, initialApprover string
 			}
 			d.Approver = &approver
 		}
+		if d.InitialMode == "" {
+			d.InitialMode = initialMode
+		}
 		return &ConfigStore{path: path, decl: d}, true, nil
 	}
 	if !os.IsNotExist(err) {
@@ -151,9 +177,10 @@ func OpenConfigStore(path string, initialMounts []string, initialApprover string
 	}
 	approver := initialApprover
 	d := &Declaration{
-		Mounts:   append([]string(nil), initialMounts...),
-		Approver: &approver,
-		extra:    map[string]json.RawMessage{},
+		Mounts:      append([]string(nil), initialMounts...),
+		Approver:    &approver,
+		InitialMode: initialMode,
+		extra:       map[string]json.RawMessage{},
 	}
 	if err := writeDeclaration(path, d); err != nil {
 		return nil, false, err
@@ -169,6 +196,16 @@ func (s *ConfigStore) Mounts() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.decl.Mounts...)
+}
+
+// InitialMode returns the declared initial mode ("readwrite" or "readonly").
+func (s *ConfigStore) InitialMode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.decl.InitialMode == "" {
+		return "readwrite"
+	}
+	return s.decl.InitialMode
 }
 
 // Approver returns the effective approver (empty means the flow is disabled).
@@ -193,9 +230,10 @@ func (s *ConfigStore) Patch(patch map[string]any) error {
 	defer s.mu.Unlock()
 
 	next := &Declaration{
-		Mounts:   append([]string(nil), s.decl.Mounts...),
-		Approver: cloneStringPtr(s.decl.Approver),
-		extra:    make(map[string]json.RawMessage, len(s.decl.extra)),
+		Mounts:      append([]string(nil), s.decl.Mounts...),
+		Approver:    cloneStringPtr(s.decl.Approver),
+		InitialMode: s.decl.InitialMode,
+		extra:       make(map[string]json.RawMessage, len(s.decl.extra)),
 	}
 	for k, v := range s.decl.extra {
 		next.extra[k] = v
@@ -204,8 +242,8 @@ func (s *ConfigStore) Patch(patch map[string]any) error {
 	for k, v := range patch {
 		if v == nil {
 			switch k {
-			case "mounts":
-				return errors.New("declaration: mounts cannot be removed")
+			case "mounts", "initial_mode":
+				return fmt.Errorf("declaration: %s cannot be removed", k)
 			case "approver":
 				next.Approver = nil
 			default:
@@ -229,6 +267,16 @@ func (s *ConfigStore) Patch(patch map[string]any) error {
 				return errors.New("declaration.approver: must be a string")
 			}
 			next.Approver = &approver
+		case "initial_mode":
+			mode, ok := v.(string)
+			if !ok {
+				return errors.New("declaration.initial_mode: must be a string")
+			}
+			mode = strings.TrimSpace(mode)
+			if mode != "readwrite" && mode != "readonly" {
+				return fmt.Errorf("declaration.initial_mode: %q must be readwrite or readonly", mode)
+			}
+			next.InitialMode = mode
 		default:
 			b, err := json.Marshal(v)
 			if err != nil {
@@ -284,7 +332,7 @@ func writeDeclaration(path string, d *Declaration) error {
 // place, so a crash mid-write never leaves a truncated file.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")

@@ -181,36 +181,45 @@ A full-file import **merges** (it never deletes other sources), refuses to repla
 an existing source without `--force`, and keeps the current `default_source`
 unless the file is the first config or you pass `--default`.
 
-### The credential file
+### Instances
 
-Default: **`~/.niq/interface.json`** (`--config <path>` or `NIQ_INTERFACE_CONFIG`
-overrides). Created with mode `0600`; the loader warns if others can read it.
+Default store: **`~/.niq/workers/interface-worker/`** (`NIQ_HOME` relocates the
+root; `--config <path>` or `NIQ_INTERFACE_CONFIG` overrides the store). One
+directory per named source:
+
+```
+~/.niq/workers/interface-worker/
+  config.json                         { "version": 1, "default_source": "home" }
+  instances/home/worker.json          connection binding, mode 0600
+  instances/work/worker.json
+```
+
+Each `worker.json` holds one source (same shape the other standalone worker
+programs use):
 
 ```json
 {
   "version": 1,
-  "default_source": "home",
-  "sources": {
-    "home": {
-      "bus_url": "http://192.168.1.20:7801",
-      "worker_id": "agent.laptop",
-      "credential": "eyJ...",
-      "type": "agent"
-    },
-    "work": { "bus_url": "http://10.0.0.5:7801", "worker_id": "agent.work", "credential": "eyJ..." }
-  }
+  "bus_url": "http://192.168.1.20:7801",
+  "worker_id": "agent.laptop",
+  "credential": "eyJ...",
+  "type": "agent"
 }
 ```
 
-One file, many buses and identities. `type` is informational (from the WebUI's
-`# type=` comment).
+The directory is created `0700` and each `worker.json` `0600`; the loader warns
+if others can read one. `type` is informational (from the WebUI's `# type=`
+comment). `--config <path>` pointing to a file still reads/writes a single
+multi-source `interface.json` file; an existing `~/.niq/interface.json` is
+migrated into the directory store on first load (renamed
+`interface.json.migrated`).
 
 **Resolution order** when a command dials:
 
-1. `--source <name>` (or `NIQ_INTERFACE_SOURCE`) — that source must exist.
+1. `--source <name>` (or `NIQ_INTERFACE_SOURCE`) — that instance must exist.
 2. `NIQ_BUS_URL` + `NIQ_WORKER_ID` + `NIQ_WORKER_CREDENTIAL` — the supervisor
    convention; all three together.
-3. The file's `default_source`, or its only source.
+3. The store's `default_source`, or its only instance.
 4. Otherwise a guiding error.
 
 `--bus-url` / `--worker-id` / `--credential` overlay the chosen base and, on

@@ -79,10 +79,16 @@ func runTUI(ctx context.Context, _ io.Writer, _ io.Writer, version string) error
 	scr.Start()
 	defer scr.Stop()
 
-	pPath := profilePath()
-	profile, ok, err := LoadProfile(pPath)
+	_, instanceDir, pPath, exists, err := resolveInstance("", os.LookupEnv)
 	if err != nil {
 		return err
+	}
+	var profile *Profile
+	if exists {
+		profile, exists, err = LoadProfile(pPath)
+		if err != nil {
+			return err
+		}
 	}
 
 	s := &tuiState{
@@ -91,7 +97,7 @@ func runTUI(ctx context.Context, _ io.Writer, _ io.Writer, version string) error
 		scr:         scr,
 		actions:     make(chan tuiResult, 4),
 	}
-	if ok && profile.Validate() == nil {
+	if exists && profile != nil && profile.Validate() == nil {
 		s.profile = profile
 		s.mode = tuiDashboard
 		s.refresh()
@@ -100,7 +106,7 @@ func runTUI(ctx context.Context, _ io.Writer, _ io.Writer, version string) error
 		}
 	} else {
 		s.mode = tuiSetup
-		s.fields = defaultSetupFields(profile)
+		s.fields = defaultSetupFields(profile, instanceDir)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -151,18 +157,20 @@ func runTUI(ctx context.Context, _ io.Writer, _ io.Writer, version string) error
 	return nil
 }
 
-func defaultSetupFields(existing *Profile) []setupField {
+func defaultSetupFields(existing *Profile, instanceDir string) []setupField {
 	cwd, _ := os.Getwd()
 	mounts := cwd
 	approver := DefaultApprover
 	bus, id, cred := "", "", ""
 	if existing != nil {
 		bus, id, cred = existing.BusURL, existing.WorkerID, existing.Credential
-		if len(existing.Mounts) > 0 {
-			mounts = strings.Join(existing.Mounts, ", ")
-		}
-		if existing.Approver != "" || existing.ApproverExplicit {
-			approver = existing.Approver
+	}
+	if instanceDir != "" {
+		if decl, ok, err := OpenDeclarationView(filepath.Join(instanceDir, "config.json")); err == nil && ok && decl != nil {
+			if got := decl.Mounts(); len(got) > 0 {
+				mounts = strings.Join(got, ", ")
+			}
+			approver = decl.Approver()
 		}
 	}
 	return []setupField{
@@ -176,10 +184,14 @@ func defaultSetupFields(existing *Profile) []setupField {
 
 func (s *tuiState) refresh() {
 	if s.profile != nil {
-		s.report = collectStatus(s.profile, s.profilePath)
+		instanceDir := ""
+		if s.profilePath != "" {
+			instanceDir = filepath.Dir(s.profilePath)
+		}
+		s.report = collectStatus(s.profile, instanceDir)
 		s.logs = logTail(s.report.LogPath, 200)
 	} else {
-		s.report = collectStatus(nil, s.profilePath)
+		s.report = collectStatus(nil, "")
 		s.logs = nil
 	}
 }
@@ -209,7 +221,7 @@ func (s *tuiState) beginRestart() {
 	profile := *s.profile
 	path := s.profilePath
 	go func() {
-		if _, err := stopDaemon(&profile); err != nil {
+		if _, err := stopDaemon(filepath.Dir(path)); err != nil {
 			s.actions <- tuiResult{err: err}
 			return
 		}
@@ -225,9 +237,9 @@ func (s *tuiState) beginStop() {
 	s.starting = true
 	s.notice = "stopping background worker…"
 	s.noticeOK = true
-	profile := *s.profile
+	path := s.profilePath
 	go func() {
-		stopped, err := stopDaemon(&profile)
+		stopped, err := stopDaemon(filepath.Dir(path))
 		msg := "worker stopped"
 		if !stopped {
 			msg = "worker was not running"
@@ -238,7 +250,11 @@ func (s *tuiState) beginStop() {
 
 func (s *tuiState) openSetup() {
 	s.mode = tuiSetup
-	s.fields = defaultSetupFields(s.profile)
+	instanceDir := ""
+	if s.profilePath != "" {
+		instanceDir = filepath.Dir(s.profilePath)
+	}
+	s.fields = defaultSetupFields(s.profile, instanceDir)
 	if s.profile != nil {
 		s.focus = 0
 	} else {
@@ -370,33 +386,61 @@ func (s *tuiState) submitSetup() {
 		s.setupNotice = "mounts: at least one directory is required"
 		return
 	}
-	stateDir := ""
-	if s.profile != nil && s.profile.WorkerID == id {
-		stateDir = s.profile.StateDir
-	}
-	approverExplicit := false
 	if approver == "" {
 		approver = DefaultApprover
+	}
+	workerFile := s.profilePath
+	var instanceDir string
+	if workerFile != "" {
+		instanceDir = filepath.Dir(workerFile)
 	} else {
-		approverExplicit = true
+		instanceName := strings.TrimSpace(os.Getenv(EnvInstance))
+		if instanceName == "" {
+			instanceName = id
+		}
+		instanceDir = instanceDirFor(instanceName)
+		workerFile = workerFilePath(instanceDir)
 	}
-	p := Profile{
-		BusURL:           bus,
-		WorkerID:         id,
-		Credential:       cred,
-		Mounts:           mounts,
-		Approver:         approver,
-		ApproverExplicit: approverExplicit,
-		StateDir:         stateDir,
-	}
-	if err := SaveProfile(s.profilePath, p); err != nil {
-		s.setupNotice = "save profile: " + oneLine(err.Error())
+	instanceDir, err := ensureDir(instanceDir)
+	if err != nil {
+		s.setupNotice = "save instance: " + oneLine(err.Error())
 		return
 	}
+	workerFile = workerFilePath(instanceDir)
+	configPath := configFilePath(instanceDir)
+	if err := SaveProfile(workerFile, Profile{
+		Version:    profileVersion,
+		Type:       WorkerType,
+		BusURL:     bus,
+		WorkerID:   id,
+		Credential: cred,
+	}); err != nil {
+		s.setupNotice = "save worker: " + oneLine(err.Error())
+		return
+	}
+	decl, existed, err := OpenConfigStore(configPath, mounts, approver, "readwrite")
+	if err != nil {
+		s.setupNotice = "save config: " + oneLine(err.Error())
+		return
+	}
+	if existed {
+		if err := decl.Patch(map[string]any{"mounts": mounts, "approver": approver}); err != nil {
+			s.setupNotice = "save config: " + oneLine(err.Error())
+			return
+		}
+	}
+	p := Profile{
+		Version:    profileVersion,
+		Type:       WorkerType,
+		BusURL:     bus,
+		WorkerID:   id,
+		Credential: cred,
+	}
+	s.profilePath = workerFile
 	s.profile = &p
 	s.mode = tuiDashboard
 	s.setupNotice = ""
-	s.notice = "profile saved"
+	s.notice = "worker saved"
 	s.noticeOK = true
 	s.refresh()
 	s.beginStart()

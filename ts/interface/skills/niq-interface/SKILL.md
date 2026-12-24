@@ -38,7 +38,8 @@ is:
 7. **Do the work** — `say` for a reason worker, `request` for a capability,
    `send --target` for a specific event type, `listen` to observe.
 8. **Report and clean up** — summarize what was sent/received, remove temp
-   files, and keep the credential in `~/.niq/interface.json` (mode `0600`).
+   files, and keep the credential in the interface-worker store
+   (`~/.niq/workers/interface-worker/instances/<name>/worker.json`, mode `0600`).
 
 ## Prerequisites
 
@@ -170,11 +171,13 @@ niq-interface config default 11
 niq-interface config remove 11
 ```
 
-- File: `~/.niq/interface.json` by default; `--config <path>` or
-  `NIQ_INTERFACE_CONFIG` overrides it. The CLI writes it `0600`; never commit it.
+- Store: `~/.niq/workers/interface-worker/` by default (one
+  `instances/<name>/worker.json` per source plus the default selection in
+  `config.json`); `--config <path>` or `NIQ_INTERFACE_CONFIG` overrides it.
+  `worker.json` is written `0600`; never commit it.
 - Resolution: `--source` (or `NIQ_INTERFACE_SOURCE`) > the three
   `NIQ_BUS_URL` / `NIQ_WORKER_ID` / `NIQ_WORKER_CREDENTIAL` env vars > the
-  file's `default_source` (or its only source) > error.
+  store's `default_source` (or its only instance) > error.
 - `--bus-url` / `--worker-id` / `--credential` override or, on their own,
   supply a connection for one command.
 
