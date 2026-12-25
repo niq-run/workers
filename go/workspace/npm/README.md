@@ -32,10 +32,12 @@ niq-workspace
 ```
 
 On first run the TUI asks for the connect block (`NIQ_BUS_URL`,
-`NIQ_WORKER_ID`, `NIQ_WORKER_CREDENTIAL`) and mount directory, saves a profile,
-and starts the worker as a detached background daemon. `q` detaches from the
-TUI while the daemon keeps running; `niq-workspace status`, `stop`, `restart`
-manage it later.
+`NIQ_WORKER_ID`, `NIQ_WORKER_CREDENTIAL`) and mount directory, saves an
+instance under `~/.niq/workers/workspace-worker/instances/<name>/`, and starts
+the worker as a detached background daemon. `q` detaches from the TUI while
+the daemon keeps running; `niq-workspace status`, `stop`, `restart` manage it
+later. Multiple instances can be selected with `--instance <name>` or
+`NIQ_WORKER_INSTANCE`.
 
 For foreground/service mode:
 
