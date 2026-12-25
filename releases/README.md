@@ -5,6 +5,10 @@ by its path (`<language>/<worker>`) plus its semver, so two packages at the same
 version never collide and only the tagged package is published. The workflow is
 `.github/workflows/release.yml`.
 
+For the complete step-by-step runbook (including CI prerequisites, manual
+release fallback, verification and troubleshooting), see
+[`RELEASING.md`](./RELEASING.md).
+
 ## Tag scheme
 
 | Package | Tag | What happens |
