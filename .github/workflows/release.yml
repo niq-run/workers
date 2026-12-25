@@ -111,10 +111,18 @@ jobs:
       # goreleaser builds/checksums the archives without trying to parse the
       # path-qualified tag as semver; the workflow below creates the GitHub
       # Release at that exact tag. NIQ_VERSION supplies the binary version.
+      # Install GoReleaser explicitly: GitHub's default runner image does not
+      # include it (earlier releases failed with "goreleaser: command not
+      # found"). Snapshot mode skips publish/validate; the gh step owns the
+      # release record.
       - name: Build archives
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean --config go/${{ needs.resolve.outputs.worker }}/.goreleaser.yaml
         env:
           NIQ_VERSION: ${{ needs.resolve.outputs.version }}
-        run: goreleaser release --snapshot --clean --config "go/${{ needs.resolve.outputs.worker }}/.goreleaser.yaml"
 
       - name: Create or update GitHub Release
         env:
